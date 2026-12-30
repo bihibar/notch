@@ -51,6 +51,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         panel.backgroundColor = .clear
         panel.hasShadow = false
         panel.hidesOnDeactivate = false
+        // Or macOS pops it in each time the keyboard is handed back, which moves the whole notch.
+        panel.animationBehavior = .none
         panel.ignoresMouseEvents = true
         panel.appearance = NSAppearance(named: .darkAqua)
         func host(_ view: some View) -> NSView {

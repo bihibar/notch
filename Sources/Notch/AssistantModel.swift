@@ -17,16 +17,26 @@ final class AssistantModel: ObservableObject {
         var answer: CheckedContinuation<Bool, Never>
     }
 
+    struct Message: Identifiable, Equatable {
+        let id = UUID()
+        var isUser: Bool
+        var text: String
+        var pictures: [Picture] = []
+    }
+
     @Published private(set) var isOpen = false
     @Published private(set) var phase = Phase.ready
     @Published var draft = ""
-    @Published private(set) var question = ""
-    @Published private(set) var answer = ""
+    @Published private(set) var messages: [Message] = []
+    /// Pictures waiting to go with the next message.
+    @Published private(set) var attachments: [Picture] = []
     @Published private(set) var problem: String?
     @Published private(set) var level = 0.0
     @Published private(set) var confirmation: Confirmation?
-    /// Web results have entered this conversation.
-    private(set) var hasSearchedWeb = false
+    /// Text by other people, such as web results or a call, has entered this conversation.
+    private(set) var hasOutsideText = false
+    /// Names the user is likely to say.
+    var words: () -> [String] = { [] }
 
     /// Starts serving tools and returns the socket's path.
     var socket: () throws -> String = { throw CocoaError(.fileNoSuchFile) }
@@ -78,6 +88,7 @@ final class AssistantModel: ObservableObject {
         phase = .ready
         isOpen = false
         draft = ""
+        attachments = []
         // Reopening soon continues the same conversation.
         expiry = Timer.scheduledTimer(withTimeInterval: 300, repeats: false) { [weak self] _ in
             MainActor.assumeIsolated { self?.endConversation() }
@@ -85,11 +96,39 @@ final class AssistantModel: ObservableObject {
     }
 
     func endConversation() {
+        stopProcess()
+        messages = []
+    }
+
+    private func stopProcess() {
         process?.stop()
         process = nil
-        hasSearchedWeb = false
-        question = ""
-        answer = ""
+        hasOutsideText = false
+    }
+
+    func startOver() {
+        turn += 1
+        stopVoice()
+        resolve(false)
+        phase = .ready
+        problem = nil
+        endConversation()
+        Task { try? await prepare() }
+    }
+
+    // MARK: Pictures
+
+    func attach(_ pictures: [Picture]) {
+        if !pictures.isEmpty { open() }
+        attachments = Array((attachments + pictures).prefix(4))
+    }
+
+    func detach(_ picture: Picture) { attachments.removeAll { $0 == picture } }
+
+    func attachScreen() {
+        Task {
+            do { attach([try await Picture.screen()]) } catch { problem = error.localizedDescription }
+        }
     }
 
     private func stopVoice() {
@@ -97,6 +136,8 @@ final class AssistantModel: ObservableObject {
         speaker.stop()
         level = 0
     }
+
+    func readOutsideText() { hasOutsideText = true }
 
     // MARK: Asking
 
@@ -112,6 +153,9 @@ final class AssistantModel: ObservableObject {
             guard current == turn, isOpen else { return }
             do {
                 guard allowed else { throw Listener.Failure.notAllowed }
+                listener.words = words()
+                try await listener.prepare()
+                guard current == turn, isOpen else { return }
                 try listener.start()
                 phase = .listening
             } catch {
@@ -130,29 +174,29 @@ final class AssistantModel: ObservableObject {
     }
 
     func send(spoken: Bool = false) {
-        let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty else { return }
+        var text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty || !attachments.isEmpty else { return }
         if case .busy = phase { return }
+        if text.isEmpty { text = "What's in this?" }
         stopVoice()
         turn += 1
-        let current = turn
+        let current = turn, images = attachments.map(\.jpeg)
         isSpeaking = spoken
-        question = text
-        answer = ""
+        messages = messages.suffix(38) + [Message(isUser: true, text: text, pictures: attachments)]
         draft = ""
+        attachments = []
         problem = nil
         phase = .busy("Thinking")
         Task {
             do {
                 try await prepare()
                 guard current == turn else { return }
-                do { try process?.send(text) } catch {
+                do { try process?.send(text, isDictated: spoken, images: images) } catch {
                     // It quit while idle. One fresh start is worth trying.
-                    endConversation()
-                    question = text
+                    stopProcess()
                     try await prepare()
                     guard current == turn else { return }
-                    try process?.send(text)
+                    try process?.send(text, isDictated: spoken, images: images)
                 }
             } catch {
                 guard current == turn else { return }
@@ -186,11 +230,11 @@ final class AssistantModel: ObservableObject {
         guard case .busy = phase else { return }
         switch event {
         case .textStart:
-            if !answer.isEmpty { append("\n") }
+            if messages.last?.isUser == false { append("\n\n") }
         case .text(let text):
             append(text)
         case .tool(let name):
-            if name == "WebSearch" { hasSearchedWeb = true }
+            if name == "WebSearch" { hasOutsideText = true }
             phase = .busy(Assistant.status(forTool: name))
         case .finished(let error):
             if let error { fail(error); return }
@@ -200,16 +244,22 @@ final class AssistantModel: ObservableObject {
     }
 
     private func append(_ text: String) {
-        answer += text
+        if messages.last?.isUser == false {
+            messages[messages.count - 1].text += text
+        } else if !text.allSatisfy(\.isWhitespace) {
+            messages.append(Message(isUser: false, text: text))
+        }
         if isSpeaking { speaker.add(text) }
     }
 
     private func fail(_ message: String) {
         phase = .ready
         problem = message
-        // Leave the question in place to try again.
-        if draft.isEmpty && answer.isEmpty { draft = question }
-        question = answer.isEmpty ? "" : question
+        // Put an unanswered question back in the field to try again.
+        guard let last = messages.last, last.isUser else { return }
+        if draft.isEmpty { draft = last.text }
+        if attachments.isEmpty { attachments = last.pictures }
+        messages.removeLast()
     }
 
     // MARK: Confirming

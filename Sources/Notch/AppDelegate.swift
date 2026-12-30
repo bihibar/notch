@@ -35,7 +35,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         panel.hasShadow = false
         panel.hidesOnDeactivate = false
         panel.ignoresMouseEvents = true
-        let view = FirstClickHostingView(rootView: NotchView(model: model, assistant: model.assistant))
+        let view = FirstClickHostingView(rootView: NotchView(model: model, assistant: model.assistant, calls: model.calls))
         view.sizingOptions = []
         view.safeAreaRegions = []
         panel.contentView = view
@@ -60,6 +60,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let assistant = model.assistant
         hotKey = HotKey { MainActor.assumeIsolated { assistant.shortcutPressed() } }
 
+        // Collapse in the same update that closes the assistant, or the details would flash in between.
+        assistant.$isOpen.dropFirst().removeDuplicates().sink { [weak self] isOpen in
+            if !isOpen, let self { trackPointer(isPinned: !model.ringing.isEmpty || model.calls.isPinned) }
+        }.store(in: &subscriptions)
         // Published values arrive just before they change, so look again on the next pass.
         assistant.$isOpen.removeDuplicates().receive(on: DispatchQueue.main).sink { [weak self] isOpen in
             guard let self else { return }
@@ -67,21 +71,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             trackPointer()
             if isOpen {
                 panel.makeKey()
-            } else if panel.isKeyWindow {
-                // Leaving the screen for a moment is what hands typing back to the app in use.
-                panel.orderOut(nil)
-                panel.orderFrontRegardless()
+            } else {
+                releaseKeyboard()
             }
         }.store(in: &subscriptions)
+        model.releaseKeyboard = { [weak self] in self?.releaseKeyboard() }
+        model.calls.objectWillChange.receive(on: DispatchQueue.main).sink { [weak self] _ in self?.trackPointer() }.store(in: &subscriptions)
         model.$ringing.receive(on: DispatchQueue.main).sink { [weak self] _ in self?.trackPointer() }.store(in: &subscriptions)
 
         monitors += [
             NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
-                guard event.keyCode == 53, assistant.isOpen else { return event } // Esc
+                guard assistant.isOpen else { return event }
+                if event.modifierFlags.contains(.command), event.charactersIgnoringModifiers == "v" {
+                    let pictures = Picture.pasted()
+                    guard !pictures.isEmpty else { return event }
+                    assistant.attach(pictures)
+                    return nil
+                }
+                guard event.keyCode == 53 else { return event } // Esc
                 assistant.close()
                 return nil
             },
-            NSEvent.addGlobalMonitorForEvents(matching: .leftMouseDown) { _ in assistant.close() },
+            NSEvent.addGlobalMonitorForEvents(matching: .leftMouseDown) { _ in
+                // While it works in other apps, clicking there isn't a reason to stop.
+                if case .busy = assistant.phase { return }
+                assistant.close()
+            },
         ]
 
         // `Notch --ask "question"`, for trying the assistant from a script.
@@ -91,6 +106,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             assistant.draft = arguments[flag + 1]
             assistant.send()
         }
+    }
+
+    private func releaseKeyboard() {
+        guard panel.isKeyWindow else { return }
+        // Leaving the screen for a moment is what hands typing back to the app in use.
+        panel.orderOut(nil)
+        panel.orderFrontRegardless()
     }
 
     func applicationWillTerminate(_ notification: Notification) { model.assistant.endConversation() }
@@ -126,7 +148,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     /// The window is larger than what's drawn, so it only takes clicks while the pointer is over the panel.
-    private func trackPointer() {
+    private func trackPointer(isPinned: Bool? = nil) {
         let pointer = NSEvent.mouseLocation, frame = panel.frame
         let closed = model.collapsedSize
         let width = model.isExpanded ? max(model.panelSize.width, closed.width) : closed.width
@@ -135,7 +157,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let area = NSRect(x: frame.midX - width / 2, y: frame.maxY - height, width: width, height: height + 10)
         let inside = area.contains(pointer)
         if panel.ignoresMouseEvents == inside { panel.ignoresMouseEvents = !inside }
-        let expanded = inside || model.isPinned
+        let expanded = inside || (isPinned ?? model.isPinned)
         guard expanded != model.isExpanded else { return }
         model.setExpanded(expanded)
         startPointerTimer()

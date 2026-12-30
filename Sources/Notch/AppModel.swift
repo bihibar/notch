@@ -11,7 +11,17 @@ final class AppModel: ObservableObject {
     @Published private(set) var timers: [Countdown] = []
     /// Timers that went off and haven't been dismissed.
     @Published private(set) var ringing: [Countdown] = []
+    @Published private(set) var conductor = ConductorStore.Snapshot()
+    @Published var page = Page.home
+    /// Keeps the hooks in Claude Code's settings. On unless the user turns it off.
+    @Published private(set) var connectsClaude = UserDefaults.standard.object(forKey: "connectsClaude") as? Bool ?? true
     let assistant = AssistantModel()
+    let calls = CallsModel()
+    /// Gives typing back to the app in use.
+    var releaseKeyboard: () -> Void = {}
+
+    enum Page { case home, conductor, settings }
+
     /// Size of the physical notch (or of the stand-in on displays without one).
     @Published var notchSize = CGSize(width: 180, height: 32)
     /// Measured by the view, used to know when the pointer has left.
@@ -20,6 +30,7 @@ final class AppModel: ObservableObject {
     private let store = SessionStore()
     private let installer = HookInstaller(executable: Bundle.main.executablePath ?? CommandLine.arguments[0])
     private let sampler = UsageSampler()
+    private let conductorStore = ConductorStore()
     private let samplerQueue = DispatchQueue(label: "usage", qos: .utility)
     private var watcher: DispatchSourceFileSystemObject?
     private var timer: Timer?
@@ -27,14 +38,16 @@ final class AppModel: ObservableObject {
     private var toolSocket: SocketServer?
     private lazy var actions = MacActions(model: self)
 
-    /// What sits beside the notch. An agent that needs the user comes first, then a running timer.
+    /// What sits beside the notch. An agent that needs the user comes first, then a call being transcribed, then a running timer.
     enum BarItem: Equatable {
+        case call(since: Date)
         case agents(AgentSession, count: Int)
         case timer(Countdown)
     }
 
     var barItem: BarItem? {
         let active = activeSessions
+        if active.first?.state != .needsYou, case .transcribing(_, let since) = calls.phase { return .call(since: since) }
         if let first = active.first, first.state == .needsYou || timers.isEmpty { return .agents(first, count: active.count) }
         return timers.first.map(BarItem.timer)
     }
@@ -43,15 +56,52 @@ final class AppModel: ObservableObject {
         switch barItem {
         case nil: return 0
         case .agents: return 36
+        case .call: return 48
         case .timer(let timer): return timer.end.timeIntervalSinceNow >= 3600 ? 72 : 56
         }
     }
 
     /// Sessions worth showing beside the notch.
-    var activeSessions: [AgentSession] { sessions.filter { $0.state != .idle } }
+    var activeSessions: [AgentSession] { allSessions.filter { $0.state != .idle } }
+
+    /// Claude Code sessions, and Conductor's chats that they don't already cover.
+    var allSessions: [AgentSession] {
+        if conductor.sessions.isEmpty { return sessions }
+        let known = Set(sessions.map(\.id))
+        return (sessions + conductor.sessions.filter { !known.contains($0.id) }).sortedForDisplay()
+    }
+
+    /// The Conductor workspace a session is in, if any.
+    func workspace(of session: AgentSession) -> ConductorWorkspace? {
+        let id = conductor.owners[session.id]
+        return conductor.workspaces.first { $0.id == id || (!$0.path.isEmpty && (session.cwd == $0.path || session.cwd.hasPrefix($0.path + "/"))) }
+    }
+
+    func open(_ workspace: ConductorWorkspace) {
+        if let link = Conductor.link(workspace: workspace.id, session: workspace.activeSession) { NSWorkspace.shared.open(link) }
+    }
+
+    func newTask(in workspace: ConductorWorkspace) {
+        if let link = Conductor.link(newTask: nil, repoPath: workspace.repoPath) { NSWorkspace.shared.open(link) }
+    }
+
+    /// Fresh from Conductor.
+    func conductorWorkspaces() async -> [ConductorWorkspace] {
+        let store = conductorStore
+        let new = await withCheckedContinuation { done in samplerQueue.async { done.resume(returning: store.loadIfChanged()) } }
+        if let new { conductor = new }
+        return conductor.workspaces
+    }
+
+    /// Names the user is likely to say.
+    private var spokenNames: [String] {
+        let running = NSWorkspace.shared.runningApplications.filter { $0.activationPolicy == .regular }.compactMap(\.localizedName)
+        return Array((["Conductor", "Claude", "Slack"] + running + Set(conductor.workspaces.map(\.repo)).sorted()
+            + conductor.workspaces.prefix(40).map(\.name)).prefix(100))
+    }
 
     /// Something needs to stay on screen even when the pointer is elsewhere.
-    var isPinned: Bool { assistant.isOpen || !ringing.isEmpty }
+    var isPinned: Bool { assistant.isOpen || !ringing.isEmpty || calls.isPinned }
 
     /// The notch plus room for status on both sides when there is any.
     var collapsedSize: CGSize {
@@ -60,8 +110,9 @@ final class AppModel: ObservableObject {
 
     func start() {
         isConnected = installer.isInstalled
+        keepConnected()
         try? store.prepare()
-        let descriptor = open(store.directory.path, O_EVTONLY)
+        let descriptor = Darwin.open(store.directory.path, O_EVTONLY)
         if descriptor >= 0 {
             let source = DispatchSource.makeFileSystemObjectSource(fileDescriptor: descriptor, eventMask: .write, queue: .main)
             source.setEventHandler { [weak self] in MainActor.assumeIsolated { self?.reloadSessions() } }
@@ -74,7 +125,13 @@ final class AppModel: ObservableObject {
             guard let self else { throw CocoaError(.fileNoSuchFile) }
             return try serveTools()
         }
+        assistant.words = { [weak self] in self?.spokenNames ?? [] }
+        calls.words = assistant.words
+        calls.directory = assistant.directory.appendingPathComponent("calls", isDirectory: true)
+        calls.start()
         restoreTimers()
+        sampleUsage()
+        refreshConductor()
         schedule()
     }
 
@@ -164,20 +221,41 @@ final class AppModel: ObservableObject {
         }
         let now = Date()
         lines += timers.map { "Timer \($0.label): \($0.remaining(at: now)) left" }
-        lines += sessions.map { "Claude Code in \($0.name): \($0.state.rawValue), \($0.detail), for \(Format.elapsed(now.timeIntervalSince($0.since)))" }
-        if sessions.isEmpty { lines.append("No Claude Code sessions running") }
+        lines += allSessions.map { "Claude Code in \($0.name): \($0.state.rawValue), \($0.detail), for \(Format.elapsed(now.timeIntervalSince($0.since)))" }
+        if allSessions.isEmpty { lines.append("No Claude Code sessions running") }
         return lines.joined(separator: "\n")
     }
 
     func setExpanded(_ expanded: Bool) {
         guard expanded != isExpanded else { return }
         isExpanded = expanded
-        if expanded { isConnected = installer.isInstalled }
+        if !expanded { page = .home }
+        if expanded {
+            isConnected = installer.isInstalled
+            keepConnected()
+            refreshConductor()
+            // Rates need a recent reading to compare with, so take one now and show the next.
+            samplerQueue.async { [sampler] in _ = sampler.sample() }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
+                if self?.isExpanded == true { self?.sampleUsage() }
+            }
+        }
         schedule()
     }
 
-    func connect() { change { try installer.install() } }
-    func disconnect() { change { try installer.uninstall() } }
+    func setConnectsClaude(_ connects: Bool) {
+        connectsClaude = connects
+        UserDefaults.standard.set(connects, forKey: "connectsClaude")
+        change { connects ? try installer.install() : try installer.uninstall() }
+    }
+
+    /// Connects without asking again, for example after the settings file was replaced.
+    private func keepConnected() {
+        // Only the installed copy: a test build would leave hooks pointing at a file that's about to go.
+        guard connectsClaude, !isConnected, Bundle.main.bundlePath.contains("/Applications/"),
+              FileManager.default.fileExists(atPath: NSHomeDirectory() + "/.claude") else { return }
+        change { try installer.install() }
+    }
 
     private func change(_ edit: () throws -> Void) {
         do {
@@ -189,20 +267,34 @@ final class AppModel: ObservableObject {
         isConnected = installer.isInstalled
     }
 
-    /// Every second while the panel is open; rarely otherwise, to stay out of the way.
+    /// Every second while the panel is open; rarely otherwise, and then only to notice agents that have quit.
     private func schedule() {
         timer?.invalidate()
-        let timer = Timer(timeInterval: isExpanded ? 1 : 5, repeats: true) { [weak self] _ in
+        let timer = Timer(timeInterval: isExpanded ? 1 : 10, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.refresh() }
         }
-        timer.tolerance = isExpanded ? 0.1 : 1
+        timer.tolerance = isExpanded ? 0.1 : 4
         RunLoop.main.add(timer, forMode: .common)
         self.timer = timer
-        refresh()
+        reloadSessions()
     }
 
     private func refresh() {
-        reloadSessions()
+        // New sessions are announced by the folder watcher.
+        if !sessions.isEmpty { reloadSessions() }
+        if isExpanded { sampleUsage() }
+        // Costs one file check unless Conductor wrote something.
+        if isExpanded || !NSRunningApplication.runningApplications(withBundleIdentifier: ConductorStore.bundle).isEmpty { refreshConductor() }
+    }
+
+    private func refreshConductor() {
+        samplerQueue.async { [conductorStore] in
+            guard let new = conductorStore.loadIfChanged() else { return }
+            DispatchQueue.main.async { self.conductor = new }
+        }
+    }
+
+    private func sampleUsage() {
         samplerQueue.async { [sampler] in
             let usage = sampler.sample()
             DispatchQueue.main.async { self.usage = usage }

@@ -4,7 +4,8 @@ import IOKit.ps
 import NotchCore
 
 /// Reads the Mac's resource use. Rates cover the time since the previous call.
-final class UsageSampler {
+/// Not thread-safe: `AppModel` only touches it on one serial queue.
+final class UsageSampler: @unchecked Sendable {
     private var ticks: CPUTicks?
     private var network: (counters: NetworkCounters, time: TimeInterval)?
     private var disk: (amount: SystemUsage.Amount?, time: TimeInterval)?

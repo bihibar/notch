@@ -6,6 +6,7 @@ final class ClaudeProcess {
     private let process = Process()
     private let input = Pipe()
     private let output = Pipe()
+    private let writer = DispatchQueue(label: "claude-input")
 
     /// `onEvent` and `onExit` are called on the main queue.
     init(executable: String, path: String, socket: String, directory: URL,
@@ -35,13 +36,26 @@ final class ClaudeProcess {
         try process.run()
     }
 
-    func send(_ text: String) throws {
-        try input.fileHandleForWriting.write(contentsOf: Assistant.message(text))
+    func send(_ text: String, isDictated: Bool = false, images: [Data] = []) throws {
+        guard process.isRunning else { throw CocoaError(.fileWriteUnknown) }
+        let message = try Assistant.message(text, isDictated: isDictated, images: images)
+        // Pictures don't fit the pipe at once, and waiting for Claude to read them would freeze the panel.
+        writer.async { [input] in try? input.fileHandleForWriting.write(contentsOf: message) }
     }
 
     func stop() {
         output.fileHandleForReading.readabilityHandler = nil
         if process.isRunning { process.terminate() }
+    }
+
+    /// One question, one answer, no tools. The process is gone afterwards.
+    static func ask(_ prompt: String, about text: String, directory: URL) async -> String? {
+        guard let location = await locate() else { return nil }
+        let result = await Command.run(location.executable, [
+            "-p", "--model", "haiku", "--tools", "", "--strict-mcp-config", "--setting-sources", "",
+            "--disable-slash-commands", "--no-session-persistence", "--system-prompt", prompt,
+        ], timeout: 180, input: Data(text.utf8), environment: ["PATH": location.path, Assistant.environmentKey: "1"], directory: directory)
+        return result.ok && !result.output.isEmpty ? result.output : nil
     }
 
     /// Finds `claude` the way the user's terminal would; apps opened from Finder don't get that PATH.
@@ -61,18 +75,29 @@ final class ClaudeProcess {
 
 enum Command {
     /// Runs a program and collects what it prints. Arguments are passed as they are, never through a shell.
-    static func run(_ path: String, _ arguments: [String], timeout: TimeInterval = 30) async -> (ok: Bool, output: String) {
+    static func run(_ path: String, _ arguments: [String], timeout: TimeInterval = 30, input: Data? = nil,
+                    environment: [String: String] = [:], directory: URL? = nil) async -> (ok: Bool, output: String) {
         await withCheckedContinuation { continuation in
             DispatchQueue.global(qos: .userInitiated).async {
                 let process = Process(), pipe = Pipe()
                 process.executableURL = URL(fileURLWithPath: path)
                 process.arguments = arguments
-                process.standardInput = FileHandle.nullDevice
+                let source = input.map { _ in Pipe() }
+                process.standardInput = source ?? FileHandle.nullDevice
                 process.standardOutput = pipe
-                process.standardError = pipe
+                process.standardError = input == nil ? pipe : FileHandle.nullDevice
+                if !environment.isEmpty { process.environment = ProcessInfo.processInfo.environment.merging(environment) { $1 } }
+                process.currentDirectoryURL = directory
                 do { try process.run() } catch {
                     continuation.resume(returning: (false, error.localizedDescription))
                     return
+                }
+                if let input, let source {
+                    // On its own queue: both sides could otherwise wait for each other.
+                    DispatchQueue.global().async {
+                        try? source.fileHandleForWriting.write(contentsOf: input)
+                        try? source.fileHandleForWriting.close()
+                    }
                 }
                 let limit = DispatchWorkItem { process.terminate() }
                 DispatchQueue.global().asyncAfter(deadline: .now() + timeout, execute: limit)

@@ -59,6 +59,41 @@ public struct AssistantTool: Sendable {
         ]),
         .init(name: "mac_status", summary: "Memory, CPU, disk, network, battery, running timers, and what the user's Claude Code sessions are doing.",
               status: "Checking your Mac"),
+        .init(name: "app_look", summary: "Open or switch to any app and read its window as text. Things that can be pressed or typed in are numbered.",
+              status: "Looking at the app", parameters: [
+            .init(name: "app", type: "string", summary: "App name, such as Slack"),
+        ]),
+        .init(name: "app_do", summary: """
+            Use an app: several steps at once, then its window as text again. One step per line: press N (number from the last look), \
+            type TEXT (into the focused field), key NAME (such as cmd+k, return, down), wait SECONDS. The user is asked before anything is sent.
+            """, status: "Using the app", parameters: [
+            .init(name: "app", type: "string", summary: "App name"),
+            .init(name: "steps", type: "string", summary: "Up to 12 lines, such as: key cmd+k\\ntype Sam\\nwait 1"),
+        ]),
+        .init(name: "see_screen", summary: "Take a screenshot of what the user sees. For questions about the screen, or when app_look isn't enough.",
+              status: "Looking at your screen"),
+        .init(name: "find_files", summary: "Find files and folders on this Mac by name or by what's in them.", status: "Looking for files", parameters: [
+            .init(name: "query", type: "string", summary: "Words from the name or the contents"),
+            .init(name: "names_only", type: "boolean", summary: "Match names only. Try this first when the user knows the name.", isRequired: false),
+        ]),
+        .init(name: "open_file", summary: "Open a file or folder that find_files returned.", status: "Opening it", parameters: [
+            .init(name: "path", type: "string", summary: "Exact path from find_files"),
+        ]),
+        .init(name: "conductor_workspaces", summary: "The user's workspaces in Conductor, the app where their coding agents work, with repository, branch and status.",
+              status: "Checking Conductor", parameters: [
+            .init(name: "query", type: "string", summary: "Words from the workspace, repository or branch name. Leave out for all.", isRequired: false),
+        ]),
+        .init(name: "conductor_open", summary: "Switch Conductor to a workspace.", status: "Opening Conductor", parameters: [
+            .init(name: "id", type: "string", summary: "Workspace id from conductor_workspaces"),
+        ]),
+        .init(name: "conductor_new_task", summary: "Open Conductor's new workspace form with a task filled in. The user presses Create.",
+              status: "Opening Conductor", parameters: [
+            .init(name: "repo", type: "string", summary: "Repository name from conductor_workspaces"),
+            .init(name: "task", type: "string", summary: "Clear instructions for the coding agent, in the user's words where possible"),
+        ]),
+        .init(name: "call_notes", summary: "Notes and transcripts of the user's past calls. Lists them, or reads one.", status: "Checking your calls", parameters: [
+            .init(name: "name", type: "string", summary: "Exact name from the list, to read that call. Leave out to list them.", isRequired: false),
+        ]),
     ]
 
     var definition: [String: Any] {
@@ -86,6 +121,8 @@ public struct ToolInput: @unchecked Sendable {
         return text?.isEmpty == false ? text : nil
     }
 
+    public func bool(_ key: String) -> Bool { values[key] as? Bool ?? (string(key)?.lowercased() == "true") }
+
     public func integer(_ key: String) -> Int? {
         if let number = values[key] as? Double { return Int(exactly: number.rounded()) }
         return (values[key] as? Int) ?? string(key).flatMap(Int.init)
@@ -106,9 +143,19 @@ public struct ToolError: Error {
     public init(_ message: String) { self.message = message }
 }
 
+/// What a tool gives back: text, and sometimes a picture.
+public struct ToolReply: Sendable {
+    public var text: String
+    public var jpeg: Data?
+    public init(_ text: String, jpeg: Data? = nil) {
+        self.text = text
+        self.jpeg = jpeg
+    }
+}
+
 /// The part of the Model Context Protocol needed to offer tools over a line-based connection.
 public struct ToolServer: Sendable {
-    public typealias Handler = @Sendable (_ tool: String, _ input: ToolInput) async throws -> String
+    public typealias Handler = @Sendable (_ tool: String, _ input: ToolInput) async throws -> ToolReply
     let handler: Handler
     public init(handler: @escaping Handler) { self.handler = handler }
 
@@ -134,15 +181,17 @@ public struct ToolServer: Sendable {
         case "tools/call":
             let name = params["name"] as? String ?? ""
             let input = ToolInput(params["arguments"] as? [String: Any] ?? [:])
-            var text: String, failed = false
+            var content: [[String: Any]], failed = false
             do {
                 guard AssistantTool.all.contains(where: { $0.name == name }) else { throw ToolError("Unknown tool.") }
-                text = try await handler(name, input)
+                let reply = try await handler(name, input)
+                content = [["type": "text", "text": reply.text]]
+                if let jpeg = reply.jpeg { content.append(["type": "image", "data": jpeg.base64EncodedString(), "mimeType": "image/jpeg"]) }
             } catch {
-                text = (error as? ToolError)?.message ?? error.localizedDescription
+                content = [["type": "text", "text": (error as? ToolError)?.message ?? error.localizedDescription]]
                 failed = true
             }
-            response["result"] = ["content": [["type": "text", "text": text]], "isError": failed] as [String: Any]
+            response["result"] = ["content": content, "isError": failed] as [String: Any]
         default:
             response["error"] = ["code": -32601, "message": "Method not found"] as [String: Any]
         }

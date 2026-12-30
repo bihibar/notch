@@ -52,7 +52,7 @@ final class AssistantTests: XCTestCase {
     func testServesTools() async throws {
         let server = ToolServer { tool, input in
             guard let name = input.string("name") else { throw ToolError("Need a name.") }
-            return "\(tool): \(name)"
+            return ToolReply("\(tool): \(name)", jpeg: tool == "see_screen" ? Data([1]) : nil)
         }
         func call(_ text: String) async throws -> [String: Any]? {
             guard let data = await server.reply(to: Data(text.utf8)) else { return nil }

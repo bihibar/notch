@@ -6,11 +6,26 @@ import NotchCore
 @MainActor
 final class MacActions {
     private unowned let model: AppModel
-    private let events = EKEventStore()
+    private lazy var events = EKEventStore()
+    private let apps = AppControl()
+    /// Only what find_files returned can be opened.
+    private var foundFiles: Set<String> = []
 
-    init(model: AppModel) { self.model = model }
+    init(model: AppModel) {
+        self.model = model
+        apps.approve = { [unowned self] in try await confirm($0, $1) }
+        apps.releaseKeyboard = { [unowned model] in model.releaseKeyboard() }
+    }
 
-    func perform(_ tool: String, _ input: ToolInput) async throws -> String {
+    func perform(_ tool: String, _ input: ToolInput) async throws -> ToolReply {
+        if tool == "see_screen" {
+            model.assistant.readOutsideText()
+            do { return ToolReply("The user's screen now:", jpeg: try await Picture.screen().jpeg) } catch { throw ToolError(error.localizedDescription) }
+        }
+        return ToolReply(try await text(tool, input))
+    }
+
+    private func text(_ tool: String, _ input: ToolInput) async throws -> String {
         switch tool {
         case "open_app":
             let name = try input.require("name")
@@ -23,7 +38,7 @@ final class MacActions {
             guard let url = URL(string: try input.require("url")), let host = url.host(),
                   ["http", "https"].contains(url.scheme?.lowercased()) else { throw ToolError("That isn't a web address.") }
             // Once web results are in the conversation, a page could be steering where this goes.
-            if model.assistant.hasSearchedWeb { try await confirm("Open \(host)?", "Open") }
+            if model.assistant.hasOutsideText { try await confirm("Open \(host)?", "Open") }
             guard NSWorkspace.shared.open(url) else { throw ToolError("The page couldn't be opened.") }
             return "Opened."
 
@@ -99,6 +114,79 @@ final class MacActions {
             let result = await Command.run("/usr/bin/shortcuts", ["run", name], timeout: 60)
             guard result.ok else { throw ToolError("The shortcut failed. \(result.output.prefix(300))") }
             return result.output.isEmpty ? "Done." : String(result.output.prefix(2000))
+
+        case "app_look":
+            model.assistant.readOutsideText()
+            return try await apps.look(try input.require("app"))
+
+        case "app_do":
+            model.assistant.readOutsideText()
+            return try await apps.perform(try AppStep.parse(try input.require("steps")), in: try input.require("app"))
+
+        case "find_files":
+            let query = try input.require("query").trimmingCharacters(in: CharacterSet(charactersIn: "- "))
+            guard !query.isEmpty else { throw ToolError("What should it look for?") }
+            let arguments = ["-onlyin", NSHomeDirectory()] + (input.bool("names_only") ? ["-name", query] : [query])
+            let paths = await Command.run("/usr/bin/mdfind", arguments, timeout: 8).output.split(separator: "\n").map(String.init)
+                .filter { path in path.hasPrefix("/") && !["/Library/", "/node_modules/", "/.", "/DerivedData/"].contains(where: path.contains) }
+            guard !paths.isEmpty else { return "Nothing found." }
+            // Recently changed files are the likelier ones. Checking a few hundred dates is quick.
+            let recent = paths.prefix(400).map { ($0, (try? FileManager.default.attributesOfItem(atPath: $0)[.modificationDate] as? Date) ?? .distantPast) }
+                .sorted { $0.1 > $1.1 }.prefix(15)
+            foundFiles.formUnion(recent.map(\.0))
+            return recent.map { "\($0.0) (\($0.1.formatted(date: .abbreviated, time: .omitted)))" }.joined(separator: "\n")
+                + (paths.count > 15 ? "\n\(paths.count - 15) more" : "")
+
+        case "open_file":
+            let path = try input.require("path")
+            guard foundFiles.contains(path) else { throw ToolError("Only files that find_files returned can be opened.") }
+            let url = URL(fileURLWithPath: path)
+            let values = try? url.resourceValues(forKeys: [.isDirectoryKey, .isPackageKey])
+            let isRunnable = values?.isPackage == true || (values?.isDirectory != true && FileManager.default.isExecutableFile(atPath: path))
+                || ["command", "terminal", "workflow", "scpt", "pkg", "dmg", "jar", "webloc", "inetloc", "fileloc"].contains(url.pathExtension.lowercased())
+            // Shown instead of opened when opening it could run something.
+            if isRunnable { NSWorkspace.shared.activateFileViewerSelecting([url]); return "Shown in Finder." }
+            guard NSWorkspace.shared.open(url) else { throw ToolError("It couldn't be opened.") }
+            return "Opened."
+
+        case "conductor_workspaces":
+            let all = await model.conductorWorkspaces()
+            guard !all.isEmpty else { throw ToolError("Conductor isn't installed or has no workspaces.") }
+            let found = Conductor.search(input.string("query") ?? "", in: all)
+            guard !found.isEmpty else { return "No match. Repositories: " + Set(all.map(\.repo)).sorted().joined(separator: ", ") }
+            return Conductor.grouped(found).map { group in
+                "\(group.repo):\n" + group.workspaces.prefix(15).map { item in
+                    let state = model.conductor.sessions.first { model.conductor.owners[$0.id] == item.id }?.detail
+                    return "- \(item.id) \(item.name)" + (state.map { " [\($0)]" } ?? "")
+                }.joined(separator: "\n")
+            }.joined(separator: "\n")
+
+        case "conductor_open":
+            let id = try input.require("id")
+            guard let item = await model.conductorWorkspaces().first(where: { $0.id == id }) else { throw ToolError("No workspace has that id.") }
+            model.open(item)
+            return "Opened \(item.name)."
+
+        case "conductor_new_task":
+            let repo = try input.require("repo"), all = await model.conductorWorkspaces()
+            guard let item = all.first(where: { $0.repo.localizedCaseInsensitiveCompare(repo) == .orderedSame }) else {
+                throw ToolError("No repository called \(repo). There are: " + Set(all.map(\.repo)).sorted().joined(separator: ", "))
+            }
+            guard let link = Conductor.link(newTask: try input.require("task"), repoPath: item.repoPath), NSWorkspace.shared.open(link) else {
+                throw ToolError("Conductor couldn't be opened.")
+            }
+            return "Conductor's new workspace form is open and filled in. The user presses Create."
+
+        case "call_notes":
+            model.calls.reload()
+            guard let name = input.string("name") else {
+                return model.calls.notes.isEmpty ? "No calls yet." : model.calls.notes.prefix(30).map(\.name).joined(separator: "\n")
+            }
+            guard let note = model.calls.notes.first(where: { $0.name == name }), let text = try? String(contentsOf: note.url, encoding: .utf8) else {
+                throw ToolError("No call has that name.")
+            }
+            model.assistant.readOutsideText()
+            return String(text.prefix(60_000))
 
         case "mac_status":
             return model.statusReport()

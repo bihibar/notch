@@ -1,15 +1,22 @@
 # Notch
 
-A small macOS app that lives in the notch.
+A small macOS app that lives in the notch. It shows what your coding agents are doing, types what you say, and answers questions.
+
+![Notch showing a weather forecast, a day's schedule and a week in numbers](docs/notch.jpg)
+
+**Needs** a Mac with Apple silicon and macOS 14 or later. Dictation, calls and open-ended conversation need macOS 26. On a Mac or display without a
+notch, it hangs from the middle of the menu bar.
 
 - **Beside the notch:** what your coding agents are doing, most urgent first.
 - **Agents, wherever they run:** Claude Code, Codex, OpenCode, Gemini CLI, Cursor, Amp, Aider and others, in a terminal, Conductor, T3 Code, the
   Claude app or an editor. Each shows its project, the app it runs in, and whether it's working, done or needs you.
 - **Dictate:** hold the 🌐 (Fn) key and talk, or press it twice and once more when you're done. What you said goes in where the cursor is, in any app.
+  If no text field is selected, or an app won't take it, Notch keeps your words and shows a Copy button.
   Escape throws it away. All of it happens on your Mac. Needs macOS 26.
 - **Talk:** press ⇧⌥Space, or the microphone, and speak. Your words appear as you say them, the answer replaces them as text, and it listens
   for what's next. It stays that way until you press Escape, which shows the conversation as a chat; Escape again closes it. Music pauses
-  meanwhile. After a minute of silence it closes by itself. “Read answers aloud” in Settings speaks the answers too. Before macOS 26 it takes one question at a time.
+  meanwhile. Voices quieter than yours are ignored.
+  Say “close”, or stay silent for a minute, and it closes by itself. “Read answers aloud” in Settings speaks the answers too. Before macOS 26 it takes one question at a time.
 - **Music:** whatever plays in any app, browsers included, shows beside the notch at once. Open it for the cover, pause and next.
   Several things at once each get a row, down to the browser tab; click one to go there.
 - **Timers and alarms:** “five minutes for the pasta”, or “wake me up at 7”. They go to macOS's own Clock, without a window, once
@@ -21,20 +28,28 @@ A small macOS app that lives in the notch.
 - **Direct messages:** "tell Sam I'm late" goes out in Slack or Discord, or in the chat that's open in your browser. It checks the name,
   the field and the text before it presses Return, and sends nothing if any of them is off.
 - **Memory and notes:** it remembers lasting facts you mention and keeps notes, as text files you can edit (Settings > Memory).
+- **Drawn answers:** where a picture says more than a sentence, the answer is one: charts, tables, timelines, steps, a forecast, and about thirty
+  others.
 - **Running agents:** click one to read its last message and answer it from the notch, in Claude, Conductor, T3 Code, Terminal, iTerm and Ghostty. Others open.
 - **Pictures and the screen:** paste, drop or pick a picture, attach the screen, or ask "what's on my screen?"
+- **Your apps:** Settings > Apps has a switch for each app with agents, and a pin for the one that gets a button on the front page.
 - **Conductor:** see workspaces by repository, switch with a click or by voice, and start new tasks.
 - **Calls:** notices a call in any app and offers to transcribe it. Waves beside the notch move with whoever is speaking, white for you and blue for the others; hover for the words as they're said. Afterwards you get notes and a transcript that says who said
   what. Needs macOS 26.
 - **Hover:** the panel comes out of the notch where your pointer is, with what's going on now. Three agents show, the rest are one click away.
 
-Written in Swift with no dependencies. Uses Liquid Glass on macOS 26 and the standard material on macOS 14 and 15.
+Written in Swift. The app itself has no dependencies; the part that writes down calls uses FluidAudio. Uses Liquid Glass on macOS 26 and the standard material on macOS 14 and 15.
 
 ## Install
 
-Needs Xcode 26 or its command line tools.
+There's no download yet, so you build it yourself. That takes a few minutes and needs Xcode 26 or its command line tools
+(`xcode-select --install`).
 
+    git clone https://github.com/bihibar/notch.git
+    cd notch
     scripts/build-app.sh --install
+
+This puts Notch in `~/Applications` and opens it. Hover over the notch to begin. To update, run `git pull` and the script again.
 
 Questions and call notes need an AI: Claude, through Claude Code, or ChatGPT, through Codex. Notch uses the account you're signed in to there.
 Settings shows both, lets you choose, and helps you sign in.
@@ -45,7 +60,12 @@ Sessions that were already open show up after you restart them.
 
 macOS asks for permission the first time you use the microphone, calendar, reminders or music. Using other apps needs
 Accessibility, and seeing the screen or transcribing calls needs Screen & System Audio Recording, both in System Settings >
-Privacy & Security. With an Apple Development certificate on the Mac, these last across rebuilds.
+Privacy & Security. With an Apple Development certificate on the Mac, these last across rebuilds. Without one, macOS asks again after each build.
+
+### Remove it
+
+1. In Notch's settings, turn off “Follow Claude Code”, which takes its hooks out of `~/.claude/settings.json`. Then press Quit Notch.
+2. Delete `~/Applications/Notch.app`, and `~/.notch`, which holds your call notes, notes and memory.
 
 ## How it works
 
@@ -60,6 +80,9 @@ count towards your usage there. Neither gets your own tools or settings, and not
 and open files but not read or change them. It acts without asking, except for critical steps. `AppRules` decides which those are, and Claude
 can flag more; terminals, password managers and System
 Settings are off limits. Your questions, pictures, and anything an action returns, such as an app's text, go to the AI you chose, which this page calls Claude from here on.
+
+An answer that's drawn is plain text, such as `bars: Mon 4 | Tue 7`, which Notch turns into its own views. The AI can't send code or markup, and
+only links to websites open. `Drawing.swift` lists every piece.
 
 Speech is turned into text on your Mac on macOS 26. Earlier versions may use Apple's servers for some languages.
 
@@ -90,6 +113,7 @@ Notes and transcripts are kept in `~/.notch/calls`. Tell people when you transcr
 Conductor's local database is only read. Switching and new tasks go through its `conductor://` links.
 
 Notch itself uses about 25 to 45 MB. While you talk to it, Claude Code runs beside it with about 50 MB more, and quits a minute after you close.
+Dictating uses about 200 MB more until it's done, once the models for calls are downloaded.
 
 The glass is Apple's, with less blur than the system's setting. That uses private values; if macOS drops them, it's standard glass.
 
@@ -101,10 +125,26 @@ The glass is Apple's, with less blur than the system's setting. That uses privat
 - Only sessions running on this Mac appear, not cloud ones.
 - Conductor has no way for other apps to press Create on a new task; Notch opens the right place.
 - Without headphones, the microphone also hears the replies. Notch filters them out by their words, which can miss.
+- Voices are told apart by how loud they are. A television as loud as you is heard too, and the AI is asked to ignore what isn't meant for it.
+- Tried on a MacBook Air with M4. The sizes of other notches are only simulated, so reports from other Macs are welcome.
 - Transcripts tell you apart from everyone else, but not the others from each other.
 - After you approve a command, the session says "Wants to use…" until that command finishes. Claude Code doesn't report the approval itself.
 
 ## Develop
 
-`NotchCore` holds the logic and tests and also builds on Linux (`swift test`). `Notch` is the app.
-GitHub Actions runs the tests, builds the app on a Mac for each push and saves it with screenshots.
+`NotchCore` holds the logic and tests and also builds on Linux. `Notch` is the app, and `CallHelper` writes down calls.
+
+    swift test              # the logic
+    scripts/build-app.sh    # the app, in build/Notch.app
+
+GitHub Actions runs the tests and builds the app on a Mac for each push and pull request, and saves it with screenshots.
+
+Found a bug? Open an issue with your Mac, its macOS version, and what you did. Leave out private text: Notch sees your screen and your calls.
+
+## License
+
+[MIT](LICENSE). [FluidAudio](https://github.com/FluidInference/FluidAudio) is under Apache 2.0. The speech models are downloaded separately and have
+their own terms: [Parakeet](https://huggingface.co/moondream/parakeet-redux) and
+[pyannote](https://huggingface.co/pyannote/speaker-diarization-community-1) are under CC BY 4.0.
+
+Notch isn't made by or connected to Apple, Anthropic, OpenAI, Conductor or the other apps it works with.

@@ -61,7 +61,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         let content = PanelContent(model: model, assistant: model.assistant, calls: model.calls, onPage: { [weak self] in self?.shell.pageChanged() }) { [weak self] size in
             guard let self else { return }
+            let wasInside = model.isExpanded && panelArea.contains(NSEvent.mouseLocation)
             model.panelSize = CGSize(width: size.width, height: size.height + model.notchSize.height)
+            // It got smaller under the pointer. That isn't the pointer leaving.
+            if wasInside, !panelArea.contains(NSEvent.mouseLocation) { leftBehind = NSEvent.mouseLocation }
             shell.resize(to: size)
         }
         shell = PanelShell(model: model, content: host(content), left: host(WingView(model: model, side: .left)), right: host(WingView(model: model, side: .right)))
@@ -119,7 +122,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         assistant.onOpen = { [weak self] isOpen in
             guard let self else { return }
             // Collapse in the same update that closes the assistant, or the details would flash in between.
-            if !isOpen { trackPointer(isPinned: !model.ringing.isEmpty || model.calls.isPinned) }
+            if !isOpen { trackPointer(isPinned: !model.ringing.isEmpty) }
             // The rest once everything about it has changed.
             DispatchQueue.main.async {
                 // On a call, typing stays with the app in use.
@@ -209,9 +212,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             follow()
         } else {
             model.setExpanded(false)
-            stopFollowing()
+            leftBehind = nil
+            // The pointer is followed until it has closed: coming back halfway opens it again from there.
             shell.close(lean: lean) { [weak self] in
                 guard let self else { return }
+                stopFollowing()
+                panel.ignoresMouseEvents = true
+                model.didClose()
                 sensor.isOn = true
                 let current = shell.closings
                 // Hands back what the panel needed, once it's clear it isn't opening again right away.
@@ -253,6 +260,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Closes even with the pointer still over the panel.
     private func collapse() {
         setOpen(false, at: 0)
+        stopFollowing()
         panel.ignoresMouseEvents = true
     }
 
@@ -286,12 +294,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard let screen = NSScreen.screens.first(where: { $0.safeAreaInsets.top > 0 }) ?? NSScreen.screens.first
         else { return }
         if let left = screen.auxiliaryTopLeftArea, let right = screen.auxiliaryTopRightArea {
+            model.hasNotch = true
             model.notchSize = CGSize(width: right.minX - left.maxX, height: screen.safeAreaInsets.top)
         } else {
+            model.hasNotch = false
             let menuBar = screen.frame.maxY - screen.visibleFrame.maxY
             model.notchSize = CGSize(width: 140, height: menuBar > 0 ? menuBar : 24)
         }
-        let size = CGSize(width: 680, height: min(800, screen.frame.height))
+        let size = CGSize(width: min(680, screen.frame.width), height: min(800, screen.frame.height))
         panel.setFrame(NSRect(x: (screen.frame.midX - size.width / 2).rounded(), y: screen.frame.maxY - size.height,
                               width: size.width, height: size.height), display: true)
         shell.place()
@@ -304,16 +314,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         sensor.place(NSRect(x: panel.frame.midX - size.width / 2, y: panel.frame.maxY - size.height, width: size.width, height: size.height))
     }
 
+    /// Where the pointer was when the panel shrank away from it, until it moves.
+    private var leftBehind: NSPoint?
+
+    /// What the panel covers, or what's left of it while it closes. Reaches past the top edge, where the pointer rests when pushed against it.
+    private var panelArea: NSRect {
+        let frame = panel.frame, closed = model.collapsedSize
+        let size = model.isExpanded ? model.panelSize : tracking.isEmpty ? closed : shell.visible
+        let width = max(size.width, closed.width), height = max(size.height, closed.height)
+        return NSRect(x: frame.midX - width / 2, y: frame.maxY - height, width: width, height: height + 10)
+    }
+
     /// The window is larger than what's drawn, so it only takes clicks while the pointer is over the panel.
     private func trackPointer(isPinned: Bool? = nil) {
-        let pointer = NSEvent.mouseLocation, frame = panel.frame
-        let closed = model.collapsedSize
-        let width = model.isExpanded ? max(model.panelSize.width, closed.width) : closed.width
-        let height = model.isExpanded ? max(model.panelSize.height, closed.height) : closed.height
-        // Reaches past the top edge, where the pointer rests when pushed against it.
-        let area = NSRect(x: frame.midX - width / 2, y: frame.maxY - height, width: width, height: height + 10)
+        let pointer = NSEvent.mouseLocation, frame = panel.frame, area = panelArea
         // Once open, slipping just past its edge doesn't close it.
-        let inside = (model.isExpanded ? area.insetBy(dx: -12, dy: -12) : area).contains(pointer)
+        var inside = (model.isExpanded ? area.insetBy(dx: -12, dy: -12) : area).contains(pointer)
+        if let start = leftBehind {
+            // Time to notice, and to come back.
+            if !inside, model.isExpanded, isPinned == nil, hypot(pointer.x - start.x, pointer.y - start.y) < 30 { inside = true } else { leftBehind = nil }
+        }
         let takesClicks = area.contains(pointer)
         if panel.ignoresMouseEvents == takesClicks { panel.ignoresMouseEvents = !takesClicks }
         let expanded = !model.isAway && (inside || (isPinned ?? model.isPinned))

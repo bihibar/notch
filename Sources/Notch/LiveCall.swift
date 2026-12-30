@@ -83,7 +83,7 @@ final class LiveCall: ObservableObject {
 
     private func refresh() {
         Task {
-            let names = await speakers?.soFar() ?? SpeakerNames()
+            let names = (await speakers?.soFar() ?? SpeakerNames()).learned(theirs: heard.theirs, mine: heard.mine)
             settle(names)
             let all = done + lines(of: recent, names)
             var shown: [Line] = []

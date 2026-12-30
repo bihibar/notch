@@ -8,7 +8,7 @@ final class AppModel {
     private(set) var usage = SystemUsage()
     private(set) var isConnected = false
     private(set) var connectError: String?
-    private(set) var isExpanded = false { didSet { if isExpanded, !oldValue { visits += 1 } } }
+    private(set) var isExpanded = false
     private(set) var visits = 0
     /// Running timers and set alarms, the next one first.
     private(set) var timers: [Countdown] = [] { didSet { updateBar() } }
@@ -39,6 +39,8 @@ final class AppModel {
 
     /// Size of the physical notch (or of the stand-in on displays without one).
     var notchSize = CGSize(width: 180, height: 32)
+    /// False on displays where the notch is only drawn.
+    @ObservationIgnored var hasNotch = false
     /// Measured by the view, used to know when the pointer has left.
     @ObservationIgnored var panelSize = CGSize.zero
 
@@ -64,8 +66,12 @@ final class AppModel {
     enum BarItem: Equatable {
         /// `since` is nil until it's being transcribed.
         case call(since: Date?)
+        /// It should be transcribed, but something is in the way.
+        case callProblem
         /// Its notes are being written.
-        case callNotes
+        case callNotes(CallsModel.Step)
+        /// They're done, a moment ago.
+        case callReady
         case agents(AgentState, count: Int, besideMusic: Bool)
         case timer(Countdown)
         case media
@@ -81,8 +87,10 @@ final class AppModel {
         let active = activeSessions, new: BarItem?
         // A call comes first even when an agent needs the user: the microphone is on, and that should never be hidden.
         if case .transcribing(_, let since) = calls.phase { new = .call(since: since) }
+        else if calls.hasFailed { new = .callProblem }
         else if active.first?.state != .needsYou, case .detected = calls.phase { new = .call(since: nil) }
-        else if active.first?.state != .needsYou, case .writing = calls.phase { new = .callNotes }
+        else if active.first?.state != .needsYou, case .writing = calls.phase { new = .callNotes(calls.step) }
+        else if active.first?.state != .needsYou, calls.ready != nil { new = .callReady }
         else if let first = active.first, first.state == .needsYou || countdowns.isEmpty { new = .agents(first.state, count: active.count, besideMusic: media.isPlaying) }
         else { new = countdowns.first.map(BarItem.timer) ?? (media.isPlaying ? .media : nil) }
         let width: CGFloat
@@ -91,8 +99,9 @@ final class AppModel {
         // Dots and count together on one side, with the bars on the other.
         case .agents(_, _, let besideMusic): width = besideMusic ? 46 : 36
         case .media: width = 36
-        case .call: width = 48
-        case .callNotes: width = 36
+        // A mark, and waves on the other side. A call needs the room for itself.
+        case .call, .callProblem: width = 34
+        case .callNotes, .callReady: width = 62
         case .timer(let timer): width = timer.end.timeIntervalSinceNow >= 3600 ? 72 : 56
         }
         guard new != bar || width != wingWidth else { return }
@@ -102,12 +111,15 @@ final class AppModel {
     }
 
     /// Pages for reading get more room and a darker background.
-    var isWide: Bool { (page == .call || page == .calls) && !assistant.isOpen }
+    var isReading: Bool { (page == .call || page == .calls) && !assistant.isOpen }
+    var pageWidth: CGFloat { page == .calls && !assistant.isOpen ? PanelContent.readingWidth : PanelContent.width }
     /// The past call that's being read.
     var note: CallsModel.Note?
 
-    /// The computer's numbers are on the front page only.
+    /// The computer's numbers are on the front page only, folded away.
     var showsUsage: Bool { page == .home && !assistant.isOpen }
+    /// The front page is unfolded. Closing the panel folds it again.
+    var showsMore = false
 
     /// Sessions worth showing beside the notch.
     var activeSessions: [AgentSession] { allSessions.filter { $0.state != .idle } }
@@ -157,13 +169,15 @@ final class AppModel {
         enum State: Equatable { case ready, sending, sent, failed(String) }
         var session: AgentSession
         var host: SessionHost?
+        /// The last thing the agent said or asked.
+        var message: String?
         var state = State.ready
     }
 
     private(set) var chat: Chat? { didSet { if (chat == nil) != (oldValue == nil) { onChat(chat != nil) } } }
     var reply = ""
 
-    /// Brings a session's chat to the front, and offers to write to it from here.
+    /// What a session said last, and a field to answer it. Its app stays where it is.
     func openChat(_ session: AgentSession) {
         chat = Chat(session: session)
         page = .chat
@@ -173,7 +187,21 @@ final class AppModel {
             if let owner { host = .conductor(workspace: owner, chat: id) } else { host = await Task.detached { SessionHost.find(session) }.value }
             guard chat?.session.id == session.id else { return }
             chat?.host = host
-            await host?.show()
+        }
+        readChat(session.id)
+    }
+
+    /// Brings the open chat's own window to the front.
+    func showChat() {
+        guard let host = chat?.host else { return }
+        Task { await host.show() }
+    }
+
+    private func readChat(_ id: String) {
+        let projects = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".claude/projects", isDirectory: true)
+        Task {
+            let message = await Task.detached { ChatLog.lastMessage(session: id, projects: projects) }.value
+            if chat?.session.id == id, let message, chat?.message != message { chat?.message = message }
         }
     }
 
@@ -200,7 +228,7 @@ final class AppModel {
     }
 
     /// Something needs to stay on screen even when the pointer is elsewhere.
-    var isPinned: Bool { assistant.isOpen || chat?.state == .sending || page == .chat && !reply.isEmpty || !ringing.isEmpty || calls.isPinned }
+    var isPinned: Bool { assistant.isOpen || chat?.state == .sending || page == .chat && !reply.isEmpty || !ringing.isEmpty }
 
     /// The notch plus room for status on both sides when there is any.
     var collapsedSize: CGSize {
@@ -235,6 +263,7 @@ final class AppModel {
         calls.words = assistant.words
         calls.projects = { [weak self] in Array(Set(self?.conductor.workspaces.map(\.repoPath) ?? [])).sorted() }
         calls.directory = assistant.directory.appendingPathComponent("calls", isDirectory: true)
+        calls.onMoved = { [weak self] old, new in if self?.note == old { self?.note = new } }
         calls.start()
         // Published values arrive just before they change.
         callChanges = calls.objectWillChange.receive(on: DispatchQueue.main).sink { [weak self] _ in self?.callChanged() }
@@ -382,15 +411,17 @@ final class AppModel {
         if calls.phase == .none, page == .call { page = .home }
         wasTranscribing = isTranscribing
         updateBar()
-        onPinned()
     }
 
     func setExpanded(_ expanded: Bool) {
         guard expanded != isExpanded else { return }
         isExpanded = expanded
-        if !expanded { page = .home; chat = nil; note = nil }
         calls.isShown = expanded
         if expanded {
+            // Back before it had closed, it goes on where it was.
+            if !isClosed { schedule(); return }
+            isClosed = false
+            visits += 1
             // What's being said is what one looks for during a call.
             if calls.isTranscribing { page = .call }
             // The settings it's read from can be long, and opening doesn't wait for them.
@@ -409,6 +440,18 @@ final class AppModel {
             }
         }
         schedule()
+    }
+
+    @ObservationIgnored private var isClosed = true
+
+    /// Out of sight, so the next time begins at the front page.
+    func didClose() {
+        guard !isExpanded else { return }
+        isClosed = true
+        page = .home
+        chat = nil
+        note = nil
+        showsMore = false
     }
 
     func setConnectsClaude(_ connects: Bool) {
@@ -452,6 +495,7 @@ final class AppModel {
         ticks += 1
         if !sessions.isEmpty, !isExpanded || ticks % 5 == 0 { reloadSessions() }
         if isExpanded, showsUsage, ticks % 2 == 0 { sampleUsage() }
+        if isExpanded, page == .chat, let chat, ticks % 2 == 0 { readChat(chat.session.id) }
         // Costs one file check unless Conductor wrote something.
         if !isExpanded || ticks % 3 == 0 { refreshConductor() }
         // An hour left takes more room than fifty minutes.

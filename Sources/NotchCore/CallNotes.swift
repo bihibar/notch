@@ -179,7 +179,7 @@ public struct CallNotes: Sendable {
     static let summaryPrompt = """
     Below is what was said in one call. "You" is the person the notes are for. Write the top of the notes from it, and nothing that isn't in it.
     First line: a title of three to seven words that says what the call was about, without quotes or a full stop.
-    Then an empty line, then two to four plain sentences: what it was about, what matters most, how it ended. Don't draw conclusions of your own. Say "you" for You. \
+    Then an empty line, then two to four plain sentences: what it was about, what matters most, and how it ended if that was said. Never mention what's missing. Don't draw conclusions of your own. Say "you" for You. \
     No list, no headings, no introduction. Write in the language of the call.
     """
 
@@ -188,16 +188,32 @@ public struct CallNotes: Sendable {
     Reply with one line per topic, like "Billing launch: 1, 2, 5", using every number once and no other lines. Headings are in the language of the points.
     """
 
+    /// In the order of the questions, whichever is answered first. Nil when one isn't. A few at once, since each is a program of its own.
+    private func answers(to questions: [(prompt: String, text: String)], atOnce: Int) async -> [String]? {
+        await withTaskGroup(of: (Int, String?).self) { group in
+            var replies = [String](repeating: "", count: questions.count), next = 0
+            func askNext() {
+                guard next < questions.count else { return }
+                let (index, question, ask) = (next, questions[next], ask)
+                next += 1
+                group.addTask { (index, await ask(question.prompt, question.text)) }
+            }
+            for _ in 0..<atOnce { askNext() }
+            while let (index, reply) = await group.next() {
+                guard let reply else { group.cancelAll(); return nil }
+                replies[index] = reply
+                askNext()
+            }
+            return replies
+        }
+    }
+
     /// Notes with the title on the first line, as `CallTranscript.document` takes them. Nil when nothing could be written.
     public func write(from lines: [CallTranscript.Line]) async -> String? {
-        var found: [Fact] = []
-        for portion in Self.portions(lines, size: portion) {
-            for prompt in isSmall ? [Fact.Kind.task, .decision, .point].map(Self.smallPrompt) : [Self.factsPrompt] {
-                guard let reply = await ask(prompt, portion) else { return nil }
-                found += Self.facts(reply, lines: lines)
-            }
-        }
-        let facts = Self.distinct(found)
+        let prompts = isSmall ? [Fact.Kind.task, .decision, .point].map(Self.smallPrompt) : [Self.factsPrompt]
+        let questions = Self.portions(lines, size: portion).flatMap { portion in prompts.map { ($0, portion) } }
+        guard let replies = await answers(to: questions, atOnce: isSmall ? 1 : 3) else { return nil }
+        let facts = Self.distinct(replies.flatMap { Self.facts($0, lines: lines) })
         guard !facts.isEmpty else { return nil }
         let minutes = facts.map { "\($0.kind.rawValue): \($0.who.map { "\($0): " } ?? "")\($0.text)" }.joined(separator: "\n")
         let points = facts.filter { $0.kind == .point }, isLong = points.count > 6

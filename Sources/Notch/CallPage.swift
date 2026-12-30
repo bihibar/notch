@@ -1,6 +1,16 @@
 import NotchCore
 import SwiftUI
 
+extension CallsModel.Step {
+    var label: String {
+        switch self {
+        case .saving: return "Saving the transcript"
+        case .voices: return "Finding out who said what"
+        case .notes: return "Writing the notes"
+        }
+    }
+}
+
 /// What's being said on the call, as it's said.
 @available(macOS 26.0, *)
 struct CallPage: View {
@@ -9,33 +19,36 @@ struct CallPage: View {
     @ObservedObject var live: LiveCall
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        VStack(alignment: .leading, spacing: 8) {
             header
             if live.lines.isEmpty, live.mine.isEmpty, live.theirs.isEmpty {
                 Text(calls.isTranscribing ? "Listening. What people say appears here." : "Nothing was said.")
-                    .font(.body).foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity).frame(height: Self.height)
+                    .font(.callout).foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity).frame(height: 56)
             } else { transcript }
         }
     }
 
-    private static let height: CGFloat = 380
+    /// The last few lines. It's for a look during a call, and everything is in the notes afterwards.
+    private static let height: CGFloat = 190
+    /// About ten minutes.
+    private static let shown = 80
+    @State private var position = ScrollPosition(edge: .bottom)
+    @State private var follows = true
 
     private var header: some View {
         HStack(spacing: 8) {
             CircleButton("Back", symbol: "chevron.left") { model.page = .home }
             switch calls.phase {
             case .transcribing(let app, let since):
-                Image(systemName: "record.circle").foregroundStyle(.red).accessibilityLabel("Transcribing")
                 Text(app).font(.headline).lineLimit(1)
-                TimelineView(.periodic(from: since, by: 1)) { context in
-                    Text(Format.elapsed(context.date.timeIntervalSince(since))).monospacedDigit().foregroundStyle(.secondary)
+                TimelineView(ElapsedSchedule(since: since)) { context in
+                    Text(Format.elapsed(context.date.timeIntervalSince(since))).font(.callout).monospacedDigit().foregroundStyle(.secondary)
                 }
                 Spacer()
-                CircleButton(calls.isKept ? "Let it close" : "Keep it open", symbol: calls.isKept ? "pin.fill" : "pin") { calls.isKept.toggle() }
                 Button("Stop") { calls.stop() }
             case .writing:
-                ShimmerText("Writing up the call")
+                ShimmerText(calls.step.label).id(calls.step)
                 Spacer()
             default: Spacer()
             }
@@ -44,8 +57,9 @@ struct CallPage: View {
 
     private var transcript: some View {
         ScrollView {
-            LazyVStack(alignment: .leading, spacing: 4) {
-                ForEach(live.lines) { LineView(speaker: $0.speaker, text: $0.text, isMore: $0.isMore) }
+            // Not lazy: guessing the height of what's out of sight left the newest words below the edge.
+            VStack(alignment: .leading, spacing: 4) {
+                ForEach(live.lines.suffix(Self.shown)) { LineView(speaker: $0.speaker, text: $0.text, isMore: $0.isMore) }
                 // Still being said.
                 if !live.theirs.isEmpty { LineView(speaker: theirName, text: live.theirs, isMore: live.lines.last.map { $0.speaker == theirName } ?? false, isTentative: true) }
                 if !live.mine.isEmpty {
@@ -54,10 +68,20 @@ struct CallPage: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.vertical, 6)
+            .padding(.horizontal, PanelSection.padding)
         }
-        // Follows along, unless the user has scrolled up to read.
         .defaultScrollAnchor(.bottom)
         .defaultScrollAnchor(.top, for: .alignment)
+        .scrollPosition($position)
+        // Follows along, unless the user has scrolled up to read.
+        .onScrollPhaseChange { _, phase, context in
+            guard phase == .idle else { return }
+            let view = context.geometry
+            follows = view.contentOffset.y + view.containerSize.height >= view.contentSize.height - 24
+        }
+        .onScrollGeometryChange(for: CGFloat.self) { $0.contentSize.height } action: { _, _ in
+            if follows { withAnimation(.smooth(duration: 0.2)) { position.scrollTo(edge: .bottom) } }
+        }
         .scrollIndicators(.never)
         .frame(height: Self.height)
         .mask {
@@ -81,9 +105,9 @@ struct CallPage: View {
             VStack(alignment: .leading, spacing: 2) {
                 if !isMore {
                     Text(speaker ?? "You").font(.callout.weight(.semibold)).foregroundStyle(speaker == nil ? AnyShapeStyle(.secondary) : AnyShapeStyle(CallColor.others))
-                        .padding(.top, 10)
+                        .padding(.top, 8)
                 }
-                Text(text).font(.title3).lineSpacing(2).opacity(isTentative ? 0.65 : 1)
+                Text(text).font(.body).lineSpacing(2).opacity(isTentative ? 0.65 : 1)
                     .textSelection(.enabled)
                     .fixedSize(horizontal: false, vertical: true)
             }

@@ -15,14 +15,9 @@ struct AskView: View {
 
     private var chat: some View {
         VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                CircleButton("Start over", symbol: "square.and.pencil") { assistant.startOver() }
-                    .opacity(assistant.messages.isEmpty ? 0 : 1)
-                    .disabled(assistant.messages.isEmpty)
-                Spacer()
-                CircleButton("Close", symbol: "xmark") { assistant.close() }
+            PageHeader(title: "Ask", back: assistant.close) {
+                if !assistant.messages.isEmpty { CircleButton("Start over", symbol: "square.and.pencil") { assistant.startOver() } }
             }
-            .overlay { Text("Ask").font(.headline).accessibilityAddTraits(.isHeader) }
             if !assistant.messages.isEmpty || isBusy { conversation }
             if let problem = assistant.problem {
                 Label(problem, systemImage: "exclamationmark.triangle.fill")
@@ -128,6 +123,7 @@ private struct MessageView: View {
                 .lineSpacing(2)
                 .textSelection(.enabled)
                 .fixedSize(horizontal: false, vertical: true)
+                .padding(.leading, PanelSection.padding)
                 .padding(.trailing, 24)
         }
     }
@@ -267,7 +263,7 @@ struct AskButton: View {
                     Text(HotKey.label).font(.callout)
                 }
                 .foregroundStyle(.secondary)
-                .padding(.leading, 10)
+                .padding(.leading, PanelSection.padding - 5)
                 .frame(minHeight: 28)
                 .contentShape(Rectangle())
             }
@@ -288,24 +284,26 @@ struct CircleButton: View {
     let value: Double
     let isProminent: Bool
     let tint: Color?
+    let size: CGFloat
     let action: () -> Void
     @State private var isHovered = false
 
-    init(_ title: String, symbol: String, value: Double = 1, isProminent: Bool = false, tint: Color? = nil, action: @escaping () -> Void) {
+    init(_ title: String, symbol: String, value: Double = 1, isProminent: Bool = false, tint: Color? = nil, size: CGFloat = 28, action: @escaping () -> Void) {
         self.title = title
         self.symbol = symbol
         self.value = value
         self.isProminent = isProminent
         self.tint = tint
+        self.size = size
         self.action = action
     }
 
     var body: some View {
         Button(action: action) {
             Image(systemName: symbol, variableValue: value)
-                .font(.system(size: 12, weight: .semibold))
+                .font(.system(size: size * 0.43, weight: .semibold))
                 .foregroundStyle(isProminent ? .black : .white)
-                .frame(width: 28, height: 28)
+                .frame(width: size, height: size)
                 .glassSurface(Circle(), tint: tint ?? (isProminent ? .white.opacity(0.92) : isHovered ? .white.opacity(0.2) : nil), isInteractive: true)
                 .contentShape(Circle())
         }

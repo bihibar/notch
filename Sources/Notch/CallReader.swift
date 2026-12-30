@@ -52,7 +52,7 @@ enum CallReader {
         return [await own ?? [], await others ?? []]
     }
 
-    static func lines(mine: URL, theirs: URL, quick: [[CallHearing.Word]], start: Date, length: Double, names: SpeakerNames, terms: [String], locale: Locale) async -> [CallTranscript.Line] {
+    static func lines(mine: URL, theirs: URL, quick: [[CallHearing.Word]], voices: Task<[CallHearing.Turn], Never>, start: Date, length: Double, names: SpeakerNames, terms: [String], locale: Locale) async -> [CallTranscript.Line] {
         let language = locale.language.languageCode?.identifier ?? "en", timeout = 300 + length
         let info = ProcessInfo.processInfo
         // Apple's own recognizer makes about twice the mistakes for a fraction of the work, so it's there for when the Mac has none to spare.
@@ -60,7 +60,8 @@ enum CallReader {
         var words = quick
         if !isStrained, languages.contains(language),
            let better = await CallHelper.words(in: [mine, theirs], terms: terms, language: language, timeout: timeout) { words = better }
-        let turns = words[1].isEmpty ? [] : await CallHelper.voices(in: theirs, timeout: timeout) ?? []
+        let names = names.learned(theirs: words[1], mine: words[0])
+        let turns = words[1].isEmpty ? [] : await voices.value
         return CallHearing(mine: words[0], theirs: words[1], turns: names.corrected(turns)).lines(start: start, names: names.names(for: turns))
     }
 

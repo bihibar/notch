@@ -8,7 +8,7 @@ import SwiftUI
 @MainActor
 final class PanelShell: NSView {
     static let flare = NotchShape.flare
-    private static let opening = 0.42, closing = 0.36, resizing = 0.34
+    private static let opening = 0.28, closing = 0.3, resizing = 0.28
 
     private let model: AppModel
     private let shape = CAShapeLayer()
@@ -67,16 +67,22 @@ final class PanelShell: NSView {
 
     @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
 
+    /// Rounded no less than the notch's own corners, which are smaller when the display is set to show more.
+    private var closedRadius: CGFloat { min(NotchShape.closedRadius, model.notchSize.height * 0.27) }
+
     /// The notch, with room for status on both sides.
     private var closed: Outline {
         let half = model.notchSize.width / 2 + model.wingWidth * (1 - tucked)
-        return Outline(left: bounds.midX - half, right: bounds.midX + half, height: model.collapsedSize.height, radius: NotchShape.closedRadius)
+        return Outline(left: bounds.midX - half, right: bounds.midX + half, height: model.collapsedSize.height, radius: closedRadius)
     }
 
     private var open: Outline {
         let half = max(contentSize.width, model.collapsedSize.width) / 2
         return Outline(left: bounds.midX - half, right: bounds.midX + half, height: contentSize.height + model.notchSize.height, radius: NotchShape.openRadius)
     }
+
+    /// As large as it looks right now, halfway open or closed.
+    var visible: CGSize { let now = edges.now; return CGSize(width: now.right - now.left, height: now.height) }
 
     private var isStill: Bool { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
 
@@ -87,7 +93,7 @@ final class PanelShell: NSView {
             clip.frame = bounds
             shape.frame = bounds
             stage.frame = bounds
-            content.frame = NSRect(x: bounds.midX - PanelContent.callWidth / 2, y: 0, width: PanelContent.callWidth, height: bounds.height - model.notchSize.height)
+            content.frame = NSRect(x: bounds.midX - PanelContent.readingWidth / 2, y: 0, width: PanelContent.readingWidth, height: bounds.height - model.notchSize.height)
             fit(open)
         }
         edges = Edges(isOpen ? open : closed)
@@ -102,12 +108,13 @@ final class PanelShell: NSView {
         guard !isOpen else { return }
         isOpen = true
         closings += 1
-        if clip.layer?.opacity != 1 { fade(clip.layer, to: 1, over: 0.1) }
+        tucks += 1
+        appear()
         let wasGone = stage.isHidden, current = closings
         still { glass.isHidden = false; fit(open) }
         edges.go(to: open, over: Self.opening, lean: lean)
         play()
-        shade(isSolid: false, over: 0.16)
+        shade(isSolid: false, over: 0.12)
         // On its way before anything else is done.
         CATransaction.flush()
         DispatchQueue.main.async { [self] in
@@ -116,7 +123,7 @@ final class PanelShell: NSView {
                 still { stage.isHidden = false; if content.superview == nil { stage.addSubview(content) } }
                 content.layoutSubtreeIfNeeded()
             }
-            reveal(true, over: 0.26)
+            reveal(true, over: 0.17)
         }
     }
 
@@ -125,11 +132,22 @@ final class PanelShell: NSView {
         isOpen = false
         closings += 1
         let current = closings
-        reveal(false, over: 0.18)
-        shade(isSolid: true, over: 0.24)
-        if tucked > 0.75 { fade(clip.layer, to: Float((1 - tucked) * 4), over: Self.closing) }
-        edges.go(to: closed, over: Self.closing, lean: -lean)
+        // On the way to Mission Control everything behind it is moving, and glass and blur would have to be worked out anew for every frame.
+        let isAway = model.isAway || tucked > 0.5
+        if isAway {
+            fade(stage.layer, to: 0, over: 0.08)
+            shade(isSolid: true, over: 0.08)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.09) { [weak self] in
+                guard let self, current == closings else { return }
+                still { self.glass.isHidden = true }
+            }
+        } else {
+            reveal(false, over: 0.16)
+            shade(isSolid: true, over: 0.2)
+        }
+        edges.go(to: closed, over: isAway ? 0.24 : Self.closing, lean: isAway ? 0 : -lean)
         play()
+        vanish()
         DispatchQueue.main.asyncAfter(deadline: .now() + edges.remaining + 0.02) { [weak self] in
             guard let self, current == closings else { return }
             still {
@@ -195,12 +213,35 @@ final class PanelShell: NSView {
     func tuck(_ amount: Double, over duration: Double) {
         guard amount != tucked else { return }
         tucked = amount
-        for view in [left, right] { fade(view.layer, to: Float(max(0, 1 - amount * 1.3)), over: duration) }
-        // The hardware covers the last of it, but recordings of the screen would still show a black shape.
-        if !isOpen { fade(clip.layer, to: Float(min(1, (1 - amount) * 4)), over: duration) }
+        tucks += 1
+        // The status goes quickly and comes back once there's room for it.
+        for view in [left, right] { fade(view.layer, to: amount > 0.5 ? 0 : 1, over: amount > 0.5 ? duration * 0.35 : duration) }
         guard !isOpen else { return }
+        if amount <= 0.5 { appear() }
         edges.go(to: closed, over: duration, lean: 0)
         play()
+        vanish()
+    }
+
+    private var tucks = 0
+
+    /// Solid until it's behind the notch, and gone from there. Black that fades while it moves leaves a smear on the desktops, which are
+    /// moving too. Without a notch to go behind, it has to fade.
+    private func vanish() {
+        guard tucked > 0.5 else { return }
+        guard model.hasNotch else { fade(clip.layer, to: 0, over: 0.2); return }
+        let current = tucks
+        DispatchQueue.main.asyncAfter(deadline: .now() + edges.remaining) { [weak self] in
+            guard let self, current == tucks, !isOpen else { return }
+            // Recordings of the screen would still show it.
+            still { self.clip.layer?.removeAnimation(forKey: "opacity"); self.clip.layer?.opacity = 0 }
+        }
+    }
+
+    private func appear() {
+        guard clip.layer?.opacity != 1 else { return }
+        guard model.hasNotch else { fade(clip.layer, to: 1, over: 0.15); return }
+        still { clip.layer?.removeAnimation(forKey: "opacity"); clip.layer?.opacity = 1 }
     }
 
     // MARK: The voice
@@ -312,7 +353,7 @@ final class PanelShell: NSView {
     /// Black like the notch as it leaves and arrives there. Clear enough otherwise for the glass to bend what's behind it, but darker
     /// while listening, where light only shows against the dark.
     private func colors(isSolid: Bool) -> [CGColor] {
-        let (middle, end) = isSolid ? (1, 1) : isHearing ? (0.92, 0.8) : model.isWide ? (0.86, 0.72) : (0.6, 0.3)
+        let (middle, end) = isSolid ? (1, 1) : isHearing ? (0.92, 0.8) : model.isReading ? (0.86, 0.72) : (0.8, 0.62)
         return [1, 1, middle, end].map { CGColor(gray: 0, alpha: $0) }
     }
 
@@ -433,13 +474,16 @@ struct Edges {
 
     var remaining: Double { max(0, start + length - CACurrentMediaTime()) }
 
+    var now: Outline { at(CACurrentMediaTime() - start) }
+
+    private func at(_ time: Double) -> Outline {
+        time >= length ? target : Outline(left: left.value(time), right: right.value(time), height: height.value(time), radius: max(0, radius.value(time)))
+    }
+
     /// The rest of the way, evenly spaced.
     func steps() -> [Outline] {
         let gone = CACurrentMediaTime() - start, count = Int((remaining * Self.rate).rounded(.up))
         guard count > 0 else { return [target] }
-        return (0..<count).map { step in
-            let time = gone + Double(step) / Self.rate
-            return Outline(left: left.value(time), right: right.value(time), height: height.value(time), radius: max(0, radius.value(time)))
-        } + [target]
+        return (0..<count).map { at(gone + Double($0) / Self.rate) } + [target]
     }
 }

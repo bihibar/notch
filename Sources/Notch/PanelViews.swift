@@ -2,133 +2,133 @@ import NotchCore
 import ServiceManagement
 import SwiftUI
 
-/// The Mac's resources in one line.
-struct UsageRow: View {
+/// The way to everything that isn't on the front page.
+private struct HomeFooter: View {
+    let model: AppModel
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Button { withAnimation(.smooth(duration: 0.25)) { model.showsMore.toggle() } } label: {
+                HStack(spacing: 6) {
+                    Text(model.showsMore ? "Less" : "More")
+                    Image(systemName: "chevron.down").font(.caption.weight(.semibold)).rotationEffect(.degrees(model.showsMore ? 180 : 0))
+                    if !model.showsMore, let warning { Label(warning, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange).padding(.leading, 4) }
+                }
+                .font(.callout.weight(.medium))
+                .foregroundStyle(.secondary)
+                .padding(.leading, PanelSection.padding)
+                .frame(minHeight: 32)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityValue(model.showsMore ? "Expanded" : "Collapsed")
+            Spacer()
+            if !model.conductor.workspaces.isEmpty { CircleButton("Conductor workspaces", symbol: "square.stack.3d.up.fill", size: 32) { model.page = .conductor } }
+            CircleButton("Past calls", symbol: "text.document.fill", size: 32) { model.page = .calls }
+            CircleButton("Settings", symbol: "gearshape.fill", size: 32) { model.page = .settings }
+        }
+    }
+
+    /// Folded away doesn't mean unnoticed.
+    private var warning: String? {
+        if (model.usage.memory?.fraction ?? 0) > 0.95 { return "Memory almost full" }
+        if (model.usage.disk?.fraction ?? 0) > 0.95 { return "Disk almost full" }
+        return nil
+    }
+}
+
+/// The Mac's resources in one row, each under its name. The amounts are in the tooltips.
+private struct UsageSection: View {
     let model: AppModel
 
     var body: some View {
         let usage = model.usage
-        HStack(spacing: 0) {
-            item("memorychip", usage.memory.map { Format.percent($0.fraction) }, "Memory",
-                 usage.memory.map { "\(Format.memory($0.used)) of \(Format.memory($0.total))" }, isLow: (usage.memory?.fraction ?? 0) > 0.95)
-            Spacer(minLength: 4)
-            item("cpu", usage.cpu.map(Format.percent), "CPU", usage.cpu.map(Format.percent))
-            Spacer(minLength: 4)
-            item("internaldrive", usage.disk.map { Format.percent($0.fraction) }, "Disk",
-                 usage.disk.map { "\(Format.disk($0.used)) of \(Format.disk($0.total))" }, isLow: (usage.disk?.fraction ?? 0) > 0.95)
-            Spacer(minLength: 4)
-            item("arrow.down", usage.download.map(Format.rate), "Network",
-                 usage.download.map { "\(Format.rate($0)) down, \(Format.rate(usage.upload ?? 0)) up" })
-            if let battery = usage.battery {
-                Spacer(minLength: 4)
-                item(battery.isPluggedIn ? "battery.100percent.bolt" : "battery.75percent", Format.percent(battery.fraction), "Battery",
-                     Format.percent(battery.fraction) + (battery.isCharging ? ", charging" : ""), isLow: battery.fraction <= 0.2 && !battery.isPluggedIn)
-            }
-            Spacer(minLength: 4)
-            Button { model.page = .calls } label: {
-                Image(systemName: "text.document.fill").frame(width: 24, height: 24).contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Calls")
-            .help("Past calls")
-            Button { model.page = .settings } label: {
-                Image(systemName: "gearshape.fill").frame(width: 24, height: 24).contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Settings")
-            .help("Settings")
+        HStack(spacing: 8) {
+            item("Memory", usage.memory.map { Format.percent($0.fraction) }, usage.memory.map { "\(Format.memory($0.used)) of \(Format.memory($0.total))" },
+                 isLow: (usage.memory?.fraction ?? 0) > 0.95)
+            item("CPU", usage.cpu.map(Format.percent), nil)
+            item("Disk", usage.disk.map { Format.percent($0.fraction) }, usage.disk.map { "\(Format.disk($0.used)) of \(Format.disk($0.total))" },
+                 isLow: (usage.disk?.fraction ?? 0) > 0.95)
+            item("Network", usage.download.map(Format.rate), usage.upload.map { "\(Format.rate($0)) up" })
         }
-        .font(.caption.weight(.medium))
-        .foregroundStyle(.secondary)
-        .lineLimit(1)
+        .modifier(PanelSection())
     }
 
-    private func item(_ symbol: String, _ value: String?, _ name: String, _ detail: String?, isLow: Bool = false) -> some View {
-        HStack(spacing: 4) {
-            Image(systemName: symbol).imageScale(.small)
-            Text(value ?? "–").monospacedDigit()
+    private func item(_ name: String, _ value: String?, _ detail: String?, isLow: Bool = false) -> some View {
+        VStack(alignment: .leading, spacing: 1) {
+            Text(name).font(.subheadline).foregroundStyle(.secondary)
+            Text(value ?? "–").font(.headline).monospacedDigit().foregroundStyle(isLow ? .orange : .primary)
         }
-        .fixedSize()
-        .foregroundStyle(isLow ? AnyShapeStyle(.orange) : AnyShapeStyle(.secondary))
-        .help("\(name): \(detail ?? "not known yet")")
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(name)
-        .accessibilityValue(detail ?? "Not known yet")
+        .lineLimit(1)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .help(detail ?? name)
+        .accessibilityElement(children: .combine)
+        .accessibilityValue(detail ?? "")
     }
 }
 
-/// Everything at a glance, above the field.
+/// What matters now, and a way to the rest.
 struct HomeView: View {
     let model: AppModel
     @ObservedObject var calls: CallsModel
-    @State private var showsAll = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             ForEach(model.ringing) { timer in
-                HStack {
-                    Label(timer.alarm == nil ? "\(timer.label) is done" : timer.label, systemImage: timer.alarm == nil ? "bell.fill" : "alarm.fill")
-                        .font(.headline).lineLimit(1)
+                HStack(spacing: 8) {
+                    Image(systemName: timer.alarm == nil ? "bell.fill" : "alarm.fill").foregroundStyle(.orange).frame(width: 20).accessibilityHidden(true)
+                    Text(timer.alarm == nil ? "\(timer.label) is done" : timer.label).font(.headline).lineLimit(1)
                     Spacer()
-                    if timer.alarm != nil { Button("Snooze") { model.snooze(timer) }.glassButtons() }
+                    if timer.alarm != nil { Button("Snooze") { model.snooze(timer) } }
                     Button("Stop") { model.dismissRinging() }.prominentGlassButton()
                 }
+                .modifier(PanelSection())
             }
-            CallSection(calls: calls, showLive: { model.page = .call }, read: model.read)
-            MediaRow(media: model.media)
+            // Left out while there's nothing to say, or the empty space around it stays.
+            if calls.hasNews { CallSection(calls: calls, showLive: { model.page = .call }, read: model.read).modifier(PanelSection()) }
+            if model.media.isShown { MediaRow(media: model.media) }
             if let error = model.connectError {
                 Label(error, systemImage: "exclamationmark.triangle.fill").font(.callout).symbolRenderingMode(.multicolor)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            let sessions = model.allSessions, shown = showsAll ? 12 : sessions.count == 5 ? 5 : 4
-            if !sessions.isEmpty {
+            let agents = Array(model.activeSessions.prefix(3))
+            if !agents.isEmpty {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Agents").font(.caption.weight(.semibold)).foregroundStyle(.secondary).padding(.bottom, 4)
-                    ForEach(sessions.prefix(shown)) { session in
-                        Button { model.openChat(session) } label: { SessionRow(session: session) }
-                            .buttonStyle(RowButton())
-                            .help("Open its chat")
-                    }
-                    if sessions.count > shown, !showsAll {
-                        Button { showsAll = true } label: {
-                            Text("\(sessions.count - shown) more").font(.callout).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading)
-                        }
-                        .buttonStyle(RowButton())
-                    }
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .modifier(PanelSection())
-            }
-            if !model.timers.isEmpty {
-                VStack(alignment: .leading, spacing: 10) {
-                    ForEach(model.timers.prefix(3)) { TimerRow(timer: $0, cancel: model.cancel) }
-                    if model.timers.count > 3 { Text("\(model.timers.count - 3) more timers and alarms").font(.caption).foregroundStyle(.secondary) }
+                    SectionTitle("Agents").padding(.bottom, 4)
+                    ForEach(agents) { session in open(session) { SessionRow(session: session) } }
                 }
                 .modifier(PanelSection())
             }
-            if !model.conductor.workspaces.isEmpty { recentWorkspaces.modifier(PanelSection()) }
+            if let timer = model.timers.first { TimerRow(timer: timer, cancel: model.cancel).modifier(PanelSection()) }
             AskButton(assistant: model.assistant)
+            // Stays where it is, and the rest unfolds below it.
+            HomeFooter(model: model)
+            if model.showsMore { more(than: agents).transition(.opacity) }
         }
     }
 
-    private var recentWorkspaces: some View {
-        let recent = Conductor.grouped(model.conductor.workspaces).prefix(3).compactMap(\.workspaces.first)
-        return VStack(alignment: .leading, spacing: 2) {
-            Button { model.page = .conductor } label: {
-                HStack(spacing: 4) {
-                    Text("Conductor").font(.caption.weight(.semibold))
-                    Spacer()
-                    Text("All \(model.conductor.workspaces.count)").font(.caption)
-                    Image(systemName: "chevron.right").font(.caption2.weight(.semibold))
+    @ViewBuilder private func more(than agents: [AgentSession]) -> some View {
+        let others = model.allSessions.filter { session in !agents.contains { $0.id == session.id } }.prefix(6)
+        if !others.isEmpty {
+            VStack(alignment: .leading, spacing: 2) {
+                SectionTitle("Other agents").padding(.bottom, 4)
+                ForEach(others) { session in
+                    open(session) { if session.state == .idle { IdleSessionRow(session: session) } else { SessionRow(session: session) } }
                 }
-                .foregroundStyle(.secondary)
-                .frame(minHeight: 22)
-                .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel("All Conductor workspaces")
-            ForEach(recent) { item in WorkspaceRow(workspace: item, showsRepo: true) { model.open(item) } }
+            .modifier(PanelSection())
         }
+        let timers = model.timers.dropFirst().prefix(5)
+        if !timers.isEmpty {
+            VStack(alignment: .leading, spacing: 4) { ForEach(timers) { TimerRow(timer: $0, cancel: model.cancel) } }.modifier(PanelSection())
+        }
+        UsageSection(model: model)
+    }
+
+    private func open(_ session: AgentSession, @ViewBuilder label: () -> some View) -> some View {
+        Button { model.openChat(session) } label: { label() }
+            .buttonStyle(RowButton())
+            .help("Open its chat")
     }
 }
 
@@ -144,18 +144,17 @@ private struct CallSection: View {
             case .detected(let app):
                 VStack(alignment: .leading, spacing: 8) {
                     HStack {
-                        Label("On a call in \(app)", systemImage: "phone.fill").font(.headline)
+                        Label("\(app) call", systemImage: "phone.fill").font(.headline).lineLimit(1)
                         Spacer()
                         if calls.isAsking { Button("Not now") { calls.decline() } }
                         Button("Transcribe") { calls.transcribe() }.prominentGlassButton()
                     }
                     if calls.isAsking {
-                        Text("Let the others know first. Some places require everyone's consent.").font(.caption).foregroundStyle(.secondary)
+                        Text("Let the others know first. Some places require it.").font(.subheadline).foregroundStyle(.secondary)
                     }
                 }
             case .transcribing(let app, let since):
                 HStack(spacing: 8) {
-                    Image(systemName: "record.circle").foregroundStyle(.red).accessibilityHidden(true)
                     Text("Transcribing \(app)").font(.headline).lineLimit(1)
                     Spacer()
                     TimelineView(.periodic(from: since, by: 1)) { context in
@@ -165,9 +164,15 @@ private struct CallSection: View {
                     Button("Stop") { calls.stop() }
                 }
             case .writing:
-                Button(action: showLive) { ShimmerText("Writing up the call").frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle()) }
-                    .buttonStyle(.plain)
-                    .help("Show the transcript")
+                HStack(spacing: 10) {
+                    StepRing(step: calls.step).frame(width: 16, height: 16)
+                    VStack(alignment: .leading, spacing: 1) {
+                        ShimmerText(calls.step.label).id(calls.step)
+                        Text(calls.step == .saving ? "The transcript is next" : "The transcript is ready").font(.subheadline).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    if calls.step != .saving, let note = calls.notes.first { Button("Read") { read(note) } }
+                }
             }
             if let problem = calls.problem {
                 Label(problem, systemImage: "exclamationmark.triangle.fill").font(.callout).symbolRenderingMode(.multicolor)
@@ -208,10 +213,10 @@ struct ConductorPage: View {
     @State private var openRepo: String?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 12) {
             PageHeader(title: "Conductor") { model.page = .home }
-            FittedHeight(limit: 340) { ScrollView {
-                VStack(alignment: .leading, spacing: 2) {
+            FittedHeight(limit: 360) { ScrollView {
+                VStack(alignment: .leading, spacing: 4) {
                     ForEach(Conductor.grouped(model.conductor.workspaces), id: \.repo) { group in
                         let isOpen = openRepo == group.repo
                         HStack(spacing: 6) {
@@ -237,8 +242,11 @@ struct ConductorPage: View {
                         }
                     }
                 }
+                .modifier(PanelSection(vertical: 8))
             }
+            .scrollIndicators(.never)
             .scrollBounceBehavior(.basedOnSize) }
+            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
         }
     }
 }
@@ -290,17 +298,31 @@ private struct WorkspaceRow: View {
 struct ChatPage: View {
     @Bindable var model: AppModel
     let chat: AppModel.Chat
+    @State private var messageHeight: CGFloat = 20
+
+    private static func styled(_ text: String) -> AttributedString {
+        (try? AttributedString(markdown: text, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(text)
+    }
 
     var body: some View {
         // Its state keeps changing while the page is open.
         let session = model.allSessions.first { $0.id == chat.session.id } ?? chat.session
         VStack(alignment: .leading, spacing: 12) {
-            PageHeader(title: session.name) { model.closeChat() }
-            HStack(spacing: 10) {
-                StateIcon(state: session.state).frame(width: 20)
-                Text(session.detail).foregroundStyle(.secondary).lineLimit(2)
+            PageHeader(title: session.name, subtitle: session.detail, back: model.closeChat) {
+                if let host = chat.host { CircleButton("Open in \(host.name)", symbol: "arrow.up.right") { model.showChat() } }
             }
-            .font(.callout)
+            // What it said last is what there is to answer. While it works on something else, that's old news.
+            if let message = chat.message, session.state != .working {
+                ScrollView {
+                    Text(Self.styled(message)).font(.body).lineSpacing(2).textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, PanelSection.padding)
+                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { messageHeight = $0 }
+                }
+                .defaultScrollAnchor(.bottom)
+                .scrollIndicators(.never)
+                .frame(height: min(max(messageHeight, 20), 190))
+            }
             if chat.host?.takesMessages == true {
                 HStack(spacing: 6) {
                     TextField("Message \(session.name)", text: $model.reply, axis: .vertical)
@@ -308,14 +330,15 @@ struct ChatPage: View {
                         .textFieldStyle(.plain)
                         .onSubmit { model.sendReply() }
                         .disabled(chat.state == .sending)
-                        .padding(.leading, 10)
+                        .padding(.leading, PanelSection.padding - 5)
                     CircleButton("Send", symbol: "arrow.up", isProminent: !model.reply.isEmpty) { model.sendReply() }
                         .disabled(model.reply.isEmpty || chat.state == .sending)
                 }
                 .padding(5)
                 .glassSurface(RoundedRectangle(cornerRadius: 20, style: .continuous))
             }
-            Text(note).font(.caption).foregroundStyle(isFailed ? AnyShapeStyle(.orange) : AnyShapeStyle(.secondary)).fixedSize(horizontal: false, vertical: true)
+            Text(note).font(.subheadline).foregroundStyle(isFailed ? AnyShapeStyle(.orange) : AnyShapeStyle(.secondary)).fixedSize(horizontal: false, vertical: true)
+                .multilineTextAlignment(.center).frame(maxWidth: .infinity)
         }
     }
 
@@ -324,9 +347,9 @@ struct ChatPage: View {
     private var note: String {
         guard let host = chat.host else { return "Looking for its chat" }
         switch chat.state {
-        case .ready: return host.takesMessages ? "Open in \(host.name). Messages go to that chat." : "Open in \(host.name)."
+        // Once sent, the empty field and the agent getting to work say so.
+        case .ready, .sent: return host.takesMessages ? "Goes to its chat in \(host.name)." : "Answer it in \(host.name)."
         case .sending: return "Sending to \(host.name)"
-        case .sent: return "Sent."
         case .failed(let reason): return reason
         }
     }
@@ -343,44 +366,41 @@ struct SettingsPage: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             PageHeader(title: "Settings") { model.page = .home }
-            row("Connect to Claude Code", "Shows what your sessions are doing.",
-                Binding(get: { model.connectsClaude }, set: { model.setConnectsClaude($0) }))
-            if let error = model.connectError { Text(error).font(.caption).foregroundStyle(.orange) }
+            group("General") {
+                row("Open at login", nil, Binding(get: { opensAtLogin }, set: { on in
+                    try? on ? SMAppService.mainApp.register() : SMAppService.mainApp.unregister()
+                    AtLogin.last = SMAppService.mainApp.status == .enabled
+                    opensAtLogin = AtLogin.last
+                }))
+                .task(id: isShown) { if isShown { opensAtLogin = await AtLogin.look() } }
+                Divider()
+                row("Connect to Claude Code", "Shows what your sessions are doing.",
+                    Binding(get: { model.connectsClaude }, set: { model.setConnectsClaude($0) }))
+                if let error = model.connectError { Text(error).font(.subheadline).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true) }
+                if #available(macOS 26.0, *) {
+                    Divider()
+                    row("Read answers aloud", "Only while you talk to it.",
+                        Binding(get: { readsAloud }, set: { model.assistant.readsAloud = $0; readsAloud = $0 }))
+                }
+                if !hasClock {
+                    Divider()
+                    action("Use Clock for timers and alarms", "Add two shortcuts, once.") { Button("Add") { ClockApp.offer() } }
+                }
+            }
             if #available(macOS 26.0, *) {
-                row("Transcribe calls without asking", "The recording is deleted once it's written down.", $calls.isAutomatic)
-                row("Keep calls on this Mac", "Notes come from a smaller model instead of Claude, and are rougher.", $calls.staysHere)
-                if !calls.isPrepared {
-                    HStack {
-                        VStack(alignment: .leading, spacing: 1) {
-                            Text("Tell voices apart in calls")
-                            Text("Also hears names better. \(CallHelper.size), used only after a call.").font(.caption).foregroundStyle(.secondary)
+                group("Calls") {
+                    row("Transcribe without asking", "The recording is deleted afterwards.", $calls.isAutomatic)
+                    Divider()
+                    row("Keep calls on this Mac", "Notes are rougher without Claude.", $calls.staysHere)
+                    if !calls.isPrepared {
+                        Divider()
+                        action("Tell voices apart", "Also hears names better. \(CallHelper.size).") {
+                            if calls.isPreparing { ProgressView().controlSize(.small).accessibilityLabel("Downloading") } else { Button("Download") { calls.prepare() } }
                         }
-                        Spacer()
-                        if calls.isPreparing { ProgressView().controlSize(.small).accessibilityLabel("Downloading") } else { Button("Download") { calls.prepare() } }
                     }
                 }
             }
-            if #available(macOS 26.0, *) {
-                row("Read answers aloud", "While you talk to it. They're always shown as text.",
-                    Binding(get: { readsAloud }, set: { model.assistant.readsAloud = $0; readsAloud = $0 }))
-            }
-            row("Open at login", nil, Binding(get: { opensAtLogin }, set: { on in
-                try? on ? SMAppService.mainApp.register() : SMAppService.mainApp.unregister()
-                AtLogin.last = SMAppService.mainApp.status == .enabled
-                opensAtLogin = AtLogin.last
-            }))
-            .task(id: isShown) { if isShown { opensAtLogin = await AtLogin.look() } }
-            if !hasClock {
-                HStack {
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text("Use Clock for timers and alarms")
-                        Text("Add two shortcuts, once.").font(.caption).foregroundStyle(.secondary)
-                    }
-                    Spacer()
-                    Button("Add") { ClockApp.offer() }
-                }
-            }
-            HStack {
+            HStack(spacing: 8) {
                 Button("Call notes") {
                     try? FileManager.default.createDirectory(at: calls.directory, withIntermediateDirectories: true)
                     NSWorkspace.shared.open(calls.directory)
@@ -403,29 +423,54 @@ struct SettingsPage: View {
         }
     }
 
-    private func row(_ title: String, _ detail: String?, _ isOn: Binding<Bool>) -> some View {
-        Toggle(isOn: isOn) {
-            VStack(alignment: .leading, spacing: 1) {
-                Text(title)
-                if let detail { Text(detail).font(.caption).foregroundStyle(.secondary) }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
+    private func group(_ title: String, @ViewBuilder content: () -> some View) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            SectionTitle(title).padding(.leading, PanelSection.padding)
+            VStack(alignment: .leading, spacing: 8, content: content).modifier(PanelSection())
         }
-        .toggleStyle(.switch)
+    }
+
+    private func label(_ title: String, _ detail: String?) -> some View {
+        VStack(alignment: .leading, spacing: 1) {
+            Text(title)
+            if let detail { Text(detail).font(.subheadline).foregroundStyle(.secondary) }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func row(_ title: String, _ detail: String?, _ isOn: Binding<Bool>) -> some View {
+        Toggle(isOn: isOn) { label(title, detail) }.toggleStyle(.switch)
+    }
+
+    private func action(_ title: String, _ detail: String?, @ViewBuilder control: () -> some View) -> some View {
+        HStack { label(title, detail); control() }
     }
 }
 
-struct PageHeader: View {
+/// The same on every page: the way back, what it is, and what can be done with it.
+struct PageHeader<Actions: View>: View {
     let title: String
+    var subtitle: String?
     let back: () -> Void
+    @ViewBuilder var actions: () -> Actions
 
     var body: some View {
-        HStack {
+        HStack(spacing: 8) {
             CircleButton("Back", symbol: "chevron.left", action: back)
-            Spacer()
+            VStack(alignment: .leading, spacing: 1) {
+                Text(title).font(.headline).help(title).accessibilityAddTraits(.isHeader)
+                if let subtitle, !subtitle.isEmpty { Text(subtitle).font(.subheadline).foregroundStyle(.secondary) }
+            }
+            .lineLimit(1)
+            Spacer(minLength: 8)
+            actions()
         }
-        .overlay { Text(title).font(.headline).accessibilityAddTraits(.isHeader) }
+        .frame(minHeight: 28)
     }
+}
+
+extension PageHeader where Actions == EmptyView {
+    init(title: String, back: @escaping () -> Void) { self.init(title: title, back: back) { EmptyView() } }
 }
 
 /// Asking takes long enough to feel, so the last answer is shown until the new one is in.

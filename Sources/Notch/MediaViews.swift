@@ -25,8 +25,9 @@ struct MediaRow: View {
                 button(track.isPlaying ? "Pause" : "Play", track.isPlaying ? "pause.fill" : "play.fill", .toggle)
                 button("Next", "forward.fill", .next)
             }
-            .padding(EdgeInsets(top: 8, leading: 12, bottom: 8, trailing: 10))
-            .background(.white.opacity(0.1), in: Capsule())
+            // The symbols have room around them to press, and still end where everything else does.
+            .padding(.trailing, -8)
+            .modifier(PanelSection())
         }
     }
 
@@ -54,10 +55,22 @@ private struct MediaButton: ButtonStyle {
 /// One group on the panel, set apart from the others.
 struct PanelSection: ViewModifier {
     static let padding: CGFloat = 12
+    /// Less for lists, whose rows bring their own.
+    var vertical = Self.padding
 
     func body(content: Content) -> some View {
         let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
-        content.padding(Self.padding).background(.white.opacity(0.07), in: shape).clipShape(shape)
+        content.padding(.horizontal, Self.padding).padding(.vertical, vertical).frame(maxWidth: .infinity, alignment: .leading).background(.white.opacity(0.07), in: shape).clipShape(shape)
+    }
+}
+
+/// What a group is about, above it.
+struct SectionTitle: View {
+    let text: String
+    init(_ text: String) { self.text = text }
+
+    var body: some View {
+        Text(text).font(.subheadline.weight(.semibold)).foregroundStyle(.secondary).accessibilityAddTraits(.isHeader)
     }
 }
 

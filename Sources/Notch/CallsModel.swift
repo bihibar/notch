@@ -22,7 +22,7 @@ final class CallsModel: ObservableObject {
     }
 
     @Published private(set) var phase = Phase.none
-    /// Asking whether to transcribe, or showing that notes are ready. Keeps the panel open for a while.
+    /// Offering to transcribe. Only seen by pointing at the notch: a call has the screen to itself.
     @Published private(set) var isAsking = false
     @Published private(set) var ready: Note?
     @Published private(set) var problem: String?
@@ -43,16 +43,23 @@ final class CallsModel: ObservableObject {
     var words: () -> [String] = { [] }
     var projects: () -> [String] = { [] }
     var directory = FileManager.default.temporaryDirectory
-    /// The transcript stays open beside whatever else is on screen, until the call is over.
-    @Published var isKept = false
-    var isPinned: Bool { isAsking || ready != nil || isKept }
+    /// How far the notes are.
+    enum Step: Int { case saving, voices, notes }
+    @Published private(set) var step = Step.saving
     var isTranscribing: Bool { if case .transcribing = phase { return true } else { return false } }
     var isWriting: Bool { if case .writing = phase { return true } else { return false } }
     /// A `LiveCall`, while there is one.
     @Published private(set) var live: AnyObject?
+    /// Changes many times a second, so only what draws it listens.
+    let voice = CallVoice()
     var isShown = false {
         didSet { if #available(macOS 26.0, *), isShown != oldValue { (live as? LiveCall)?.isShown = isShown } }
     }
+
+    /// Notes got a title, so their file has another name.
+    var onMoved: (_ old: Note, _ new: Note) -> Void = { _, _ in }
+    /// It should be transcribing, and can't.
+    var hasFailed: Bool { if case .detected = phase { return problem != nil } else { return false } }
 
     private var watcher: AudioWatcher?
     private var bundle = ""
@@ -80,14 +87,11 @@ final class CallsModel: ObservableObject {
             problem = nil
             meeting = AudioWatcher.meeting(in: app)
             phase = .detected(app: meeting ?? Audio.name(ofApp: app))
-            isKept = false
-            // Shown either way: to ask, or to say that it's being transcribed.
             isAsking = true
-            hide(after: isAutomatic ? 8 : 20)
             if isAutomatic { transcribe() }
         case .ended:
             isAsking = false
-            if case .transcribing = phase { stop() } else { phase = .none }
+            if case .transcribing = phase { stop() } else { phase = .none; problem = nil }
         }
     }
 
@@ -96,11 +100,13 @@ final class CallsModel: ObservableObject {
     /// The last call taken off the front page, by name. Names begin with the date, so older ones are off it too.
     @Published private var dismissed = UserDefaults.standard.string(forKey: "dismissedCall") ?? ""
 
-    /// The latest call stays at hand for the rest of the day, unless it's been put away.
+    /// The latest call stays at hand for two hours, unless it's been put away. After that it's with the other calls.
     var latest: Note? {
         guard !isWriting, let note = ready ?? notes.first, note.name > dismissed else { return nil }
-        return ready != nil || note.date.map(Calendar.current.isDateInToday) == true ? note : nil
+        return ready != nil || note.date.map { Date().timeIntervalSince($0) < 7200 } == true ? note : nil
     }
+
+    var hasNews: Bool { phase != .none || problem != nil || latest != nil }
 
     func dismiss(_ note: Note) {
         dismissed = max(dismissed, note.name)
@@ -119,7 +125,7 @@ final class CallsModel: ObservableObject {
 
     func transcribe() {
         guard #available(macOS 26.0, *), case .detected(let app) = phase else { return }
-        if !isAutomatic { isAsking = false }
+        isAsking = false
         problem = nil
         let bundle = bundle
         Task {
@@ -127,7 +133,9 @@ final class CallsModel: ObservableObject {
             guard let locale = await SpeechStream.readyLocale() else { problem = "Speech recognition isn't available for your language."; return }
             guard phase == .detected(app: app) else { return }
             let speakers = SpeakerWatch(bundle: bundle), live = LiveCall(locale: locale, words: words(), speakers: speakers)
-            let recorder = try? CallRecorder(app: bundle, directory: directory, onMine: live.myStream.add, onTheirs: live.theirStream.add)
+            let recorder = try? CallRecorder(app: bundle, directory: directory, 
+                                             onMine: { [voice, stream = live.myStream] in voice.add($0, isUser: true); stream.add($0) },
+                                             onTheirs: { [voice, stream = live.theirStream] in voice.add($0, isUser: false); stream.add($0) })
             do {
                 guard let recorder else { throw Listener.Failure.unavailable }
                 try recorder.start()
@@ -153,6 +161,7 @@ final class CallsModel: ObservableObject {
         let speakers = speakers, live = live as? LiveCall
         self.recorder = nil
         self.speakers = nil
+        step = .saving
         phase = .writing(app: app)
         let isMeeting = meeting != nil
         Task {
@@ -161,7 +170,7 @@ final class CallsModel: ObservableObject {
             let heard = await live?.finish()
             await write(CallTranscript(app: app, start: start), heard: heard, from: recorder, length: length, names: names, isMeeting: isMeeting)
             recorder.discard()
-            if phase == .writing(app: app) { phase = .none; isKept = false; self.live = nil }
+            if phase == .writing(app: app) { phase = .none; self.live = nil }
         }
     }
 
@@ -171,38 +180,69 @@ final class CallsModel: ObservableObject {
         // Something to read right away. What takes longer replaces it.
         var quick = heard.map { [$0.mine, $0.theirs] } ?? []
         if quick.isEmpty { quick = await CallReader.quickWords(mine: recorder.mine, theirs: recorder.theirs, locale: locale) }
+        let names = names.learned(theirs: quick[1], mine: quick[0])
         var transcript = call
         CallHearing(mine: quick[0], theirs: quick[1], turns: names.glimpses)
             .lines(start: call.start, names: Dictionary(uniqueKeysWithValues: names.people.map { ($0, $0) })).forEach { transcript.add($0) }
         // Without anyone else, and outside a meeting, it was a voice note or a microphone test.
         guard transcript.isCall || isMeeting && !transcript.lines.isEmpty else {
             problem = "Nobody was heard on that call, so there are no notes."
-            isAsking = true
             hide(after: 8)
             return
         }
         guard var note = write(transcript, notes: nil) else { problem = "The transcript couldn't be saved."; return }
         func save(notes: String?) {
             guard let better = write(transcript, notes: notes) else { return }
-            if better != note { try? FileManager.default.removeItem(at: note.url) }
+            let old = note
             note = better
+            if better != old { try? FileManager.default.removeItem(at: old.url); onMoved(old, better) }
             reload()
         }
         reload()
+        step = .voices
         let folders = projects(), packages = await Task.detached(priority: .utility) { ProjectWords.packages(in: folders) }.value
-        let terms = names.people + words() + packages
-        let better = await CallReader.lines(mine: recorder.mine, theirs: recorder.theirs, quick: quick, start: call.start, length: length, names: names, terms: terms, locale: locale)
+        let terms = names.people + words() + packages, directory = directory, staysHere = staysHere, language = locale.identifier
+        let voices = Task { await CallHelper.voices(in: recorder.theirs, timeout: 300 + length) ?? [] }
+        let polished = Task {
+            await CallReader.lines(mine: recorder.mine, theirs: recorder.theirs, quick: quick, voices: voices, start: call.start, length: length, names: names, terms: terms, locale: locale)
+        }
+        // Going through the recording again takes longer the longer the call was, so the notes don't wait for it: what matters in them
+        // was heard well enough the first time. Apple's small model isn't that forgiving.
+        var notes: String?
+        if !staysHere, transcript.plainText.count > 200 {
+            // Who said it matters more than waiting a moment.
+            if !names.isClear, let turns = await voices.value(within: .seconds(12)), !turns.isEmpty {
+                transcript = call
+                CallHearing(mine: quick[0], theirs: quick[1], turns: names.corrected(turns)).lines(start: call.start, names: names.names(for: turns)).forEach { transcript.add($0) }
+            }
+            step = .notes
+            let lines = transcript.cleaned
+            transcript = transcript.with(await CallReader.corrected(lines, terms: terms, ordinary: CallReader.ordinary(lines, language: language), staysHere: false, directory: directory))
+            notes = await CallReader.notes(transcript.lines, staysHere: false, directory: directory)
+            save(notes: notes)
+            if notes != nil { isReady(note, app: call.app) }
+        }
+        let better = await polished.value
         if !better.isEmpty {
             transcript = call
             better.forEach { transcript.add($0) }
+            let lines = transcript.cleaned
+            transcript = transcript.with(await CallReader.corrected(lines, terms: terms, ordinary: CallReader.ordinary(lines, language: language), staysHere: staysHere, directory: directory))
+            // Moved to the Trash meanwhile, it stays there.
+            guard FileManager.default.fileExists(atPath: note.url.path) else { return }
+            save(notes: notes)
         }
-        let lines = transcript.cleaned
-        transcript = transcript.with(await CallReader.corrected(lines, terms: terms, ordinary: CallReader.ordinary(lines, language: locale.identifier), staysHere: staysHere, directory: directory))
-        save(notes: nil)
+        guard notes == nil else { return }
+        if phase == .writing(app: call.app) { step = .notes }
         if transcript.plainText.count > 200, let notes = await CallReader.notes(transcript.lines, staysHere: staysHere, directory: directory) { save(notes: notes) }
+        isReady(note, app: call.app)
+    }
+
+    private func isReady(_ note: Note, app: String) {
         reload()
+        if phase == .writing(app: app) { phase = .none; live = nil }
         ready = note
-        hide(after: 15)
+        hide(after: 12)
     }
 
     /// Downloads the speech and voice models, once.
@@ -240,8 +280,8 @@ final class CallsModel: ObservableObject {
         expiry = Task {
             try? await Task.sleep(for: .seconds(seconds))
             guard !Task.isCancelled else { return }
-            isAsking = false
             ready = nil
+            problem = nil
         }
     }
 

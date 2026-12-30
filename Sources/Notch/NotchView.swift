@@ -5,8 +5,10 @@ import UniformTypeIdentifiers
 /// What's in the panel. `PanelShell` draws the glass behind it and uncovers it.
 struct PanelContent: View {
     static let width: CGFloat = 380
-    /// Room for a conversation.
-    static let callWidth: CGFloat = 580
+    /// Around everything. Text in cards and fields starts `PanelSection.padding` further in, so it all lines up.
+    static let margin: CGFloat = 16
+    /// For past calls. Nothing is wider.
+    static let readingWidth: CGFloat = 500
 
     let model: AppModel
     let assistant: AssistantModel
@@ -19,8 +21,6 @@ struct PanelContent: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            // Only on the front page. Elsewhere it would be noise.
-            if model.showsUsage { UsageRow(model: model) }
             // Not stacked: while one page replaces another, the panel would be as tall as both.
             Frozen(!model.isExpanded) { Pages {
                 let page = model.page, visit = model.visits
@@ -37,14 +37,14 @@ struct PanelContent: View {
             } }
             .equatable()
         }
-        .padding(EdgeInsets(top: 8, leading: 18, bottom: 18, trailing: 18))
+        .padding(EdgeInsets(top: 8, leading: Self.margin, bottom: Self.margin, trailing: Self.margin))
         .glassButtons()
         .contentShape(Rectangle())
         .onDrop(of: [.fileURL, .image], isTargeted: $isTargeted, perform: drop)
         .overlay {
             if isTargeted { RoundedRectangle(cornerRadius: 20, style: .continuous).strokeBorder(.white.opacity(0.7), lineWidth: 2).padding(8).allowsHitTesting(false) }
         }
-        .frame(width: model.isWide ? Self.callWidth : Self.width)
+        .frame(width: model.pageWidth)
         .fixedSize()
         .onGeometryChange(for: CGSize.self) { $0.size } action: { onSize($0) }
         // The hardware it grows out of is black, so its content is always light on dark.
@@ -173,15 +173,13 @@ struct WingView: View {
             case (.call(let since), .left):
                 Image(systemName: since == nil ? "phone.fill" : "record.circle").foregroundStyle(since == nil ? .green : .red)
                     .accessibilityLabel(since == nil ? "On a call" : "Transcribing a call")
-            case (.call(let since), .right):
-                // Minutes only, so a long call isn't an hour of redrawing.
-                if let since {
-                    TimelineView(.periodic(from: since, by: 60)) { context in
-                        Text("\(max(0, Int(context.date.timeIntervalSince(since) / 60)))m").foregroundStyle(.secondary)
-                    }
-                }
-            case (.callNotes, .left): Image(systemName: "text.document").foregroundStyle(.secondary).accessibilityLabel("Writing up the call")
-            case (.callNotes, .right): EmptyView()
+            case (.call(let since), .right): if since != nil { VoiceWaves(voice: model.calls.voice).accessibilityHidden(true) }
+            case (.callProblem, .left): Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange).accessibilityLabel("The call isn't being transcribed")
+            case (.callProblem, .right): EmptyView()
+            case (.callNotes(let step), .left): StepRing(step: step).frame(width: 14, height: 14)
+            case (.callNotes, .right): ShimmerText("Writing", font: .systemFont(ofSize: 12, weight: .medium)).accessibilityLabel("Writing up the call")
+            case (.callReady, .left): Image(systemName: "checkmark.circle.fill").foregroundStyle(.green).accessibilityHidden(true)
+            case (.callReady, .right): Text("Ready").accessibilityLabel("Call notes are ready")
             case (.media, .left): MediaArt(image: model.media.art, side: 20, radius: 5)
             case (.media, .right): SoundBars().accessibilityElement().accessibilityLabel("Playing \(model.media.track?.title ?? "")")
             case (nil, _): EmptyView()
@@ -195,6 +193,19 @@ struct WingView: View {
 
     private func number(_ count: Int) -> some View {
         Text("\(count)").foregroundStyle(.secondary).accessibilityLabel("\(count) active agents")
+    }
+}
+
+/// Fills as a call is written up.
+struct StepRing: View {
+    let step: CallsModel.Step
+
+    var body: some View {
+        let done = [0.12, 0.4, 0.75][step.rawValue]
+        Circle().stroke(.white.opacity(0.25), lineWidth: 2.5)
+            .overlay { Circle().trim(from: 0, to: done).stroke(.white, style: StrokeStyle(lineWidth: 2.5, lineCap: .round)).rotationEffect(.degrees(-90)) }
+            .animation(.smooth(duration: 0.6), value: done)
+            .accessibilityHidden(true)
     }
 }
 
@@ -230,8 +241,9 @@ struct TimerRow: View {
                     Text(timer.remaining(at: context.date)).monospacedDigit().foregroundStyle(.secondary)
                 }
             }
-            Button { cancel(timer) } label: { Image(systemName: "xmark.circle.fill") }
+            Button { cancel(timer) } label: { Image(systemName: "xmark.circle.fill").font(.title3).frame(width: 28, height: 28).contentShape(Rectangle()) }
                 .buttonStyle(.plain)
+                .padding(.trailing, -6)
                 .foregroundStyle(.secondary)
                 .accessibilityLabel("Cancel \(timer.label)")
                 .help("Cancel")
@@ -261,7 +273,25 @@ struct SessionRow: View {
     }
 }
 
-/// Each state has its own symbol, so color is never the only cue.
+/// One that isn't doing anything. Its name and how long are all there is to say.
+struct IdleSessionRow: View {
+    let session: AgentSession
+
+    var body: some View {
+        HStack(spacing: 10) {
+            StateIcon(state: session.state).frame(width: 20)
+            Text(session.name).lineLimit(1)
+            Spacer(minLength: 8)
+            TimelineView(ElapsedSchedule(since: session.since)) { context in
+                Text(Format.elapsed(context.date.timeIntervalSince(session.since))).font(.subheadline.monospacedDigit()).foregroundStyle(.secondary)
+            }
+        }
+        .frame(minHeight: 20)
+        .accessibilityElement(children: .combine)
+    }
+}
+
+/// Circles of one size, so a list of them lines up. Each state has its own symbol, so color is never the only cue.
 struct StateIcon: View {
     let state: AgentState
 
@@ -270,7 +300,7 @@ struct StateIcon: View {
             if state == .working {
                 WorkingDots().accessibilityElement()
             } else {
-                Image(systemName: symbol).foregroundStyle(color)
+                Image(systemName: symbol).font(.system(size: 14, weight: .medium)).foregroundStyle(color)
             }
         }
         .accessibilityLabel(label)
@@ -279,10 +309,10 @@ struct StateIcon: View {
     private var symbol: String {
         switch state {
         case .idle: return "circle"
-        case .working: return "ellipsis"
-        case .needsYou: return "exclamationmark.bubble.fill"
+        case .working: return "circle.dotted"
+        case .needsYou: return "questionmark.circle.fill"
         case .done: return "checkmark.circle.fill"
-        case .failed: return "exclamationmark.triangle.fill"
+        case .failed: return "exclamationmark.circle.fill"
         }
     }
 

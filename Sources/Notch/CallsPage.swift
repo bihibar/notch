@@ -18,11 +18,12 @@ struct CallsPage: View {
                     .frame(maxWidth: .infinity).padding(.vertical, 40)
             } else {
                 FittedHeight(limit: 400) { ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 2) {
+                    LazyVStack(alignment: .leading, spacing: 14) {
                         ForEach(days, id: \.day) { day in
-                            Text(day.day).font(.caption.weight(.semibold)).foregroundStyle(.secondary).padding(.top, 8).padding(.bottom, 2).padding(.leading, 8)
-                                .accessibilityAddTraits(.isHeader)
-                            ForEach(day.notes) { NoteRow(note: $0, model: model, calls: calls) }
+                            VStack(alignment: .leading, spacing: 6) {
+                                SectionTitle(day.day).padding(.leading, PanelSection.padding)
+                                VStack(spacing: 0) { ForEach(day.notes) { NoteRow(note: $0, model: model, calls: calls) } }.modifier(PanelSection(vertical: 6))
+                            }
                         }
                     }
                 }
@@ -55,20 +56,23 @@ private struct NoteRow: View {
     @State private var isHovered = false
 
     var body: some View {
-        HStack(spacing: 6) {
-            Button { model.note = note } label: {
-                HStack {
-                    Text(note.title).font(.body.weight(.medium)).lineLimit(1)
-                    Spacer()
-                    if let date = note.date { Text(date.formatted(date: .omitted, time: .shortened)).font(.callout).monospacedDigit().foregroundStyle(.secondary) }
+        Button { model.note = note } label: {
+            HStack {
+                Text(note.title).font(.body.weight(.medium)).lineLimit(1)
+                Spacer()
+                if let date = note.date {
+                    Text(date.formatted(date: .omitted, time: .shortened)).font(.callout).monospacedDigit().foregroundStyle(.secondary).opacity(isHovered ? 0 : 1)
                 }
-                .frame(minHeight: 26)
             }
-            .buttonStyle(RowButton())
-            CircleButton("Move to Trash", symbol: "trash") { calls.remove(note) }.opacity(isHovered ? 1 : 0)
+            .frame(minHeight: 26)
         }
-        .padding(.leading, 8)
+        .buttonStyle(RowButton())
+        // Takes the place of the time under the pointer.
+        .overlay(alignment: .trailing) {
+            if isHovered { CircleButton("Move to Trash", symbol: "trash") { calls.remove(note) } }
+        }
         .onHover { isHovered = $0 }
+        .accessibilityAction(named: "Move to Trash") { calls.remove(note) }
     }
 }
 
@@ -80,26 +84,23 @@ private struct NoteView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 8) {
-                CircleButton("All calls", symbol: "chevron.left") { model.note = nil }
-                Text(document?.title ?? note.title).font(.headline).lineLimit(1).help(document?.title ?? note.title).accessibilityAddTraits(.isHeader)
-                Spacer()
+            PageHeader(title: document?.title ?? note.title, back: { model.note = nil }) {
                 CircleButton("Copy notes and transcript", symbol: "doc.on.doc") { calls.copy(note) }
                 CircleButton("Open the file", symbol: "arrow.up.forward") { calls.open(note) }
                 CircleButton("Move to Trash", symbol: "trash") { calls.remove(note); model.note = nil }
             }
-            ScrollView {
+            FittedHeight(limit: 420) { ScrollView {
                 LazyVStack(alignment: .leading, spacing: 8) {
-                    if let document { ForEach(Array(document.blocks.enumerated()), id: \.offset) { BlockView(block: $0.element) } }
+                    if let document { ForEach(Array(document.blocks.enumerated()), id: \.offset) { BlockView(block: $0.element, isSource: $0.offset == 0) } }
                     else { Text("This call's file can't be read.").foregroundStyle(.secondary) }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .textSelection(.enabled)
                 .padding(.vertical, 6)
+                .padding(.horizontal, PanelSection.padding)
             }
             .scrollIndicators(.never)
-            .scrollBounceBehavior(.basedOnSize)
-            .frame(height: 420)
+            .scrollBounceBehavior(.basedOnSize) }
         }
         .onChange(of: note, initial: true) { document = calls.document(note) }
     }
@@ -107,11 +108,14 @@ private struct NoteView: View {
 
 private struct BlockView: View {
     let block: CallDocument.Block
+    /// The first line: which app, and when.
+    var isSource = false
 
     var body: some View {
         switch block {
         case .heading(let text): Text(text).font(.title3.weight(.semibold)).padding(.top, 12).accessibilityAddTraits(.isHeader)
-        case .text(let text): styled(text)
+        case .text(let text):
+            if isSource { Text(text).font(.callout).foregroundStyle(.secondary) } else { styled(text) }
         case .bullet(let text):
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Text("•").foregroundStyle(.secondary).accessibilityHidden(true)

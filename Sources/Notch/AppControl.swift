@@ -198,12 +198,30 @@ final class AppControl {
         }
     }
 
+    private static func minimizedWindows(of app: NSRunningApplication) -> [AXUIElement] {
+        var windows: CFTypeRef?
+        AXUIElementCopyAttributeValue(AXUIElementCreateApplication(app.processIdentifier), kAXWindowsAttribute as CFString, &windows)
+        return (windows as? [AXUIElement] ?? []).filter {
+            var value: CFTypeRef?
+            return AXUIElementCopyAttributeValue($0, kAXMinimizedAttribute as CFString, &value) == .success && value as? Bool == true
+        }
+    }
+
     /// Puts what the user wrote into a session's own message field and sends it. Only for the user's own typing: the assistant has no way
     /// to call this, and stays out of these apps.
     func reply(_ text: String, in host: SessionHost) async throws {
         guard Permission.accessibility.isGranted else {
             Permission.accessibility.openSettings()
             throw ToolError(Permission.accessibility.reason)
+        }
+        // Its app is only needed for the moment it takes to type, and goes back to where it was.
+        let before = NSWorkspace.shared.frontmostApplication, wasHidden = host.app?.isHidden == true, minimized = host.app.map(Self.minimizedWindows) ?? []
+        defer {
+            if let app = host.app, app != before {
+                minimized.forEach { AXUIElementSetAttributeValue($0, kAXMinimizedAttribute as CFString, kCFBooleanTrue) }
+                before?.activate()
+                if wasHidden { app.hide() }
+            }
         }
         await host.show()
         var found: NSRunningApplication?

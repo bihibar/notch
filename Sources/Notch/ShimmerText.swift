@@ -3,10 +3,10 @@ import SwiftUI
 /// A few words with light passing through them, for something that's being worked on. Core Animation moves it, so it costs the app nothing.
 struct ShimmerText: NSViewRepresentable {
     let text: String
-    var font = NSFont.preferredFont(forTextStyle: .headline)
+    let font: NSFont
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    init(_ text: String) { self.text = text }
+    init(_ text: String, font: NSFont = .preferredFont(forTextStyle: .headline)) { (self.text, self.font) = (text, font) }
 
     func makeNSView(context: Context) -> ShimmerView { ShimmerView(text: text, font: font) }
     func updateNSView(_ view: ShimmerView, context: Context) { view.isStill = reduceMotion }

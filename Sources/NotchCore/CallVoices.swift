@@ -135,8 +135,17 @@ public struct SpeakerNames: Equatable, Sendable {
     /// Everyone on the call except the user, as far as the app shows.
     public private(set) var people: [String] = []
     public private(set) var sightings: [Sighting] = []
+    public var marks = TileMarks()
 
     public init() {}
+
+    /// With who was marked as talking, once it's known what the mark is. What the app says in words counts first.
+    public func learned(theirs: [CallHearing.Word], mine: [CallHearing.Word]) -> SpeakerNames {
+        guard sightings.count < 3, !marks.isEmpty else { return self }
+        var copy = self
+        for sighting in marks.sightings(theirs: theirs, mine: mine) { copy.add(sighting) }
+        return copy
+    }
 
     public mutating func add(people new: [String]) {
         for name in new where !people.contains(name) { people.append(name) }
@@ -146,6 +155,9 @@ public struct SpeakerNames: Equatable, Sendable {
         add(people: sighting.names)
         sightings.append(sighting)
     }
+
+    /// Whether it's known who talked without comparing voices.
+    public var isClear: Bool { people.count == 1 || sightings.count >= 6 }
 
     /// Who seemed to talk when, without telling voices apart. Good enough while the call goes on.
     public var glimpses: [CallHearing.Turn] {
@@ -169,7 +181,9 @@ public struct SpeakerNames: Equatable, Sendable {
     /// A wrong name is worse than none, so a voice only gets one that was shown during much of its talking, and no name goes to two.
     public func names(for turns: [CallHearing.Turn]) -> [String: String] {
         let voices = Set(turns.map(\.speaker))
-        if voices.count == 1, people.count == 1, let voice = voices.first { return [voice: people[0]] }
+        // One person can sound like two, on a bad line or from across the room. If the app shows who talks, that decides instead:
+        // someone it hasn't listed may be there too.
+        if people.count == 1, sightings.isEmpty || voices.count == 1 { return Dictionary(uniqueKeysWithValues: voices.map { ($0, people[0]) }) }
         var seen: [String: [String: Double]] = [:], total: [String: Double] = [:]
         for sighting in sightings {
             // The app shows it a little late.
@@ -343,7 +357,7 @@ public enum SpeakerLabels {
         let name = text.replacingOccurrences(of: #"\s*\([^)]*\)"#, with: "", options: .regularExpression).trimmingCharacters(in: .whitespacesAndNewlines)
         let lower = name.lowercased()
         let notNames: Set = ["you", "me", "everyone", "nobody", "no one", "someone", "microphone", "camera", "video", "audio", "all", "participant", "your microphone", "call", "meeting"]
-        guard !isUser, (2...50).contains(name.count), name.contains(where: \.isLetter), !notNames.contains(lower), lower != user.lowercased(),
+        guard !isUser, !CallTiles.isUser(name, user), (2...50).contains(name.count), name.contains(where: \.isLetter), !notNames.contains(lower), lower != user.lowercased(),
               name.split(separator: " ").count <= 5 else { return nil }
         return name
     }

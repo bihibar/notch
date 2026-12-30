@@ -1,7 +1,7 @@
 import SwiftUI
 
-/// Three dots that light up in turn. SwiftUI's symbol effects redraw inside the app on every frame,
-/// which is costly for something on screen for hours; Core Animation runs these without waking the app.
+/// The system's spinner, drawn as small as the other symbols. SwiftUI's own redraws inside the app on every frame, which is costly for
+/// something on screen for hours; Core Animation runs this without waking the app.
 struct WorkingDots: NSViewRepresentable {
     var opacity: Float = 1
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -17,16 +17,11 @@ struct WorkingDots: NSViewRepresentable {
 }
 
 final class DotsView: NSView {
-    private static let diameter: CGFloat = 3, gap: CGFloat = 2.5
-    static let size = CGSize(width: diameter * 3 + gap * 2, height: diameter)
+    private static let count = 8, diameter: CGFloat = 2.6
+    /// As wide as the circles that stand for the other states.
+    static let size = CGSize(width: 14, height: 14)
 
-    private let dots = (0..<3).map { index in
-        let dot = CALayer()
-        dot.frame = CGRect(x: CGFloat(index) * (diameter + gap), y: 0, width: diameter, height: diameter)
-        dot.cornerRadius = diameter / 2
-        dot.backgroundColor = .white
-        return dot
-    }
+    private let ring = CALayer()
 
     var isAnimated = false {
         didSet { if isAnimated != oldValue { animate() } }
@@ -35,25 +30,33 @@ final class DotsView: NSView {
     init() {
         super.init(frame: CGRect(origin: .zero, size: Self.size))
         wantsLayer = true
-        dots.forEach { layer?.addSublayer($0) }
+        ring.frame = CGRect(origin: .zero, size: Self.size)
+        for index in 0..<Self.count {
+            let dot = CALayer(), angle = CGFloat(index) / CGFloat(Self.count) * 2 * .pi, radius = (Self.size.width - Self.diameter) / 2
+            dot.bounds = CGRect(x: 0, y: 0, width: Self.diameter, height: Self.diameter)
+            dot.position = CGPoint(x: Self.size.width / 2 + sin(angle) * radius, y: Self.size.height / 2 + cos(angle) * radius)
+            dot.cornerRadius = Self.diameter / 2
+            dot.backgroundColor = .white
+            dot.opacity = Float(0.2 + 0.8 * pow(Double(index + 1) / Double(Self.count), 1.6))
+            ring.addSublayer(dot)
+        }
+        layer?.addSublayer(ring)
     }
 
     @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
 
     private func animate() {
-        for (index, dot) in dots.enumerated() {
-            dot.removeAllAnimations()
-            guard isAnimated else { continue }
-            let fade = CAKeyframeAnimation(keyPath: "opacity")
-            fade.values = [0.3, 1, 0.3, 0.3]
-            fade.keyTimes = [0, 0.25, 0.5, 1]
-            fade.duration = 1.2
-            fade.timeOffset = fade.duration - Double(index) * 0.2
-            fade.repeatCount = .infinity
-            fade.isRemovedOnCompletion = false
-            // Slow fades don't need the display's full rate.
-            fade.preferredFrameRateRange = CAFrameRateRange(minimum: 8, maximum: 20, preferred: 15)
-            dot.add(fade, forKey: "fade")
-        }
+        ring.removeAllAnimations()
+        guard isAnimated else { return }
+        // From dot to dot, eight times a round, so it's drawn eight times and not sixty.
+        let turn = CAKeyframeAnimation(keyPath: "transform.rotation.z")
+        turn.values = (0..<Self.count).map { -Double($0) / Double(Self.count) * 2 * .pi }
+        turn.keyTimes = (0...Self.count).map { NSNumber(value: Double($0) / Double(Self.count)) }
+        turn.calculationMode = .discrete
+        turn.duration = 1
+        turn.repeatCount = .infinity
+        turn.isRemovedOnCompletion = false
+        turn.preferredFrameRateRange = CAFrameRateRange(minimum: 8, maximum: 15, preferred: 8)
+        ring.add(turn, forKey: "turn")
     }
 }

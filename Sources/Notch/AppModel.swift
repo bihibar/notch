@@ -179,17 +179,26 @@ final class AppModel {
 
     /// What a session said last, and a field to answer it. Its app stays where it is.
     func openChat(_ session: AgentSession) {
-        chat = Chat(session: session)
-        page = .chat
-        let owner = workspace(of: session), id = conductor.chats[session.id]
+        let owner = workspace(of: session), id = conductor.chats[session.id], projects = Self.projects, visit = visits
+        opening = session.id
         Task {
-            let host: SessionHost?
-            if let owner { host = .conductor(workspace: owner, chat: id) } else { host = await Task.detached { SessionHost.find(session) }.value }
-            guard chat?.session.id == session.id else { return }
-            chat?.host = host
+            let host = Task.detached { owner.map { SessionHost.conductor(workspace: $0, chat: id) } ?? SessionHost.find(session) }
+            let message = Task.detached { ChatLog.lastMessage(session: session.id, projects: projects) }
+            // Known before the page shows, or the panel would grow again for each. Hardly ever takes this long.
+            async let quickHost = host.value(within: .milliseconds(150)), quickMessage = message.value(within: .milliseconds(150))
+            let new = Chat(session: session, host: await quickHost ?? nil, message: await quickMessage ?? nil)
+            guard opening == session.id, isExpanded, visits == visit, page == .home else { return }
+            chat = new
+            page = .chat
+            guard new.host == nil else { return }
+            let late = await host.value
+            if chat?.session.id == session.id { chat?.host = late }
         }
-        readChat(session.id)
     }
+
+    /// Clicked, and about to show.
+    @ObservationIgnored private var opening: String?
+    private static let projects = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".claude/projects", isDirectory: true)
 
     /// Brings the open chat's own window to the front.
     func showChat() {
@@ -198,7 +207,7 @@ final class AppModel {
     }
 
     private func readChat(_ id: String) {
-        let projects = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".claude/projects", isDirectory: true)
+        let projects = Self.projects
         Task {
             let message = await Task.detached { ChatLog.lastMessage(session: id, projects: projects) }.value
             if chat?.session.id == id, let message, chat?.message != message { chat?.message = message }
@@ -222,9 +231,10 @@ final class AppModel {
     }
 
     func closeChat() {
+        // The other page first. Without either, the panel would shrink to nothing and grow back.
+        if page == .chat { page = .home }
         chat = nil
         reply = ""
-        if page == .chat { page = .home }
     }
 
     /// Something needs to stay on screen even when the pointer is elsewhere.

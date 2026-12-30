@@ -298,8 +298,6 @@ private struct WorkspaceRow: View {
 struct ChatPage: View {
     @Bindable var model: AppModel
     let chat: AppModel.Chat
-    @State private var messageHeight: CGFloat = 20
-
     private static func styled(_ text: String) -> AttributedString {
         (try? AttributedString(markdown: text, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(text)
     }
@@ -313,26 +311,26 @@ struct ChatPage: View {
             }
             // What it said last is what there is to answer. While it works on something else, that's old news.
             if let message = chat.message, session.state != .working {
-                ScrollView {
+                FittedHeight(limit: 190) { ScrollView {
                     Text(Self.styled(message)).font(.body).lineSpacing(2).textSelection(.enabled)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.horizontal, PanelSection.padding)
-                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { messageHeight = $0 }
                 }
                 .defaultScrollAnchor(.bottom)
-                .scrollIndicators(.never)
-                .frame(height: min(max(messageHeight, 20), 190))
+                .scrollBounceBehavior(.basedOnSize)
+                .scrollIndicators(.never) }
             }
-            if chat.host?.takesMessages == true {
+            // There while its app is still being looked for, or the panel would grow once it's found.
+            if chat.host?.takesMessages != false {
                 HStack(spacing: 6) {
                     TextField("Message \(session.name)", text: $model.reply, axis: .vertical)
                         .lineLimit(1...4)
                         .textFieldStyle(.plain)
                         .onSubmit { model.sendReply() }
-                        .disabled(chat.state == .sending)
+                        .disabled(chat.host == nil || chat.state == .sending)
                         .padding(.leading, PanelSection.padding - 5)
                     CircleButton("Send", symbol: "arrow.up", isProminent: !model.reply.isEmpty) { model.sendReply() }
-                        .disabled(model.reply.isEmpty || chat.state == .sending)
+                        .disabled(chat.host == nil || model.reply.isEmpty || chat.state == .sending)
                 }
                 .padding(5)
                 .glassSurface(RoundedRectangle(cornerRadius: 20, style: .continuous))
@@ -360,7 +358,8 @@ struct SettingsPage: View {
     @ObservedObject var calls: CallsModel
     let isShown: Bool
     @State private var readsAloud = UserDefaults.standard.bool(forKey: "readsAloud")
-    @State private var hasClock = true
+    /// As it was last time, since looking takes a moment.
+    @AppStorage("hasClockShortcuts") private var hasClock = true
     @State private var opensAtLogin = AtLogin.last
 
     var body: some View {

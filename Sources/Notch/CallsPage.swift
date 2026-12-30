@@ -18,7 +18,7 @@ struct CallsPage: View {
                     .frame(maxWidth: .infinity).padding(.vertical, 40)
             } else {
                 FittedHeight(limit: 400) { ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 14) {
+                    LongStack(count: calls.notes.count, spacing: 14) {
                         ForEach(days, id: \.day) { day in
                             VStack(alignment: .leading, spacing: 6) {
                                 SectionTitle(day.day).padding(.leading, PanelSection.padding)
@@ -46,6 +46,18 @@ struct CallsPage: View {
         if Calendar.current.isDateInYesterday(date) { return "Yesterday" }
         let isThisYear = Calendar.current.isDate(date, equalTo: Date(), toGranularity: .year)
         return date.formatted(isThisYear ? .dateTime.weekday(.wide).day().month(.wide) : .dateTime.day().month(.wide).year())
+    }
+}
+
+/// Lazy only when there's much more than fits. A lazy stack guesses its height at first, and the panel would follow every guess; one
+/// that's longer than the panel is as tall as the panel either way.
+private struct LongStack<Content: View>: View {
+    let count: Int
+    let spacing: CGFloat
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        if count > 40 { LazyVStack(alignment: .leading, spacing: spacing, content: content) } else { VStack(alignment: .leading, spacing: spacing, content: content) }
     }
 }
 
@@ -80,9 +92,11 @@ private struct NoteView: View {
     let note: CallsModel.Note
     let model: AppModel
     let calls: CallsModel
-    @State private var document: CallDocument?
+    @State private var read: CallDocument?
 
     var body: some View {
+        // Read before it's first shown, so the panel knows how tall to be.
+        let document = read ?? calls.document(note)
         VStack(alignment: .leading, spacing: 12) {
             PageHeader(title: document?.title ?? note.title, back: { model.note = nil }) {
                 CircleButton("Copy notes and transcript", symbol: "doc.on.doc") { calls.copy(note) }
@@ -90,7 +104,7 @@ private struct NoteView: View {
                 CircleButton("Move to Trash", symbol: "trash") { calls.remove(note); model.note = nil }
             }
             FittedHeight(limit: 420) { ScrollView {
-                LazyVStack(alignment: .leading, spacing: 8) {
+                LongStack(count: document?.blocks.count ?? 0, spacing: 8) {
                     if let document { ForEach(Array(document.blocks.enumerated()), id: \.offset) { BlockView(block: $0.element, isSource: $0.offset == 0) } }
                     else { Text("This call's file can't be read.").foregroundStyle(.secondary) }
                 }
@@ -102,7 +116,7 @@ private struct NoteView: View {
             .scrollIndicators(.never)
             .scrollBounceBehavior(.basedOnSize) }
         }
-        .onChange(of: note, initial: true) { document = calls.document(note) }
+        .onChange(of: note, initial: true) { read = calls.document(note) }
     }
 }
 

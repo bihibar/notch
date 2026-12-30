@@ -97,11 +97,16 @@ struct Kept<Content: View>: View {
 struct Pages: Layout {
     struct IsShown: LayoutValueKey { static let defaultValue = true }
 
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        subviews.last { $0[IsShown.self] }?.sizeThatFits(ProposedViewSize(width: proposal.width, height: nil)) ?? .zero
+    /// The last size, for a moment between two pages.
+    func makeCache(subviews: Subviews) -> CGSize { .zero }
+    func updateCache(_ cache: inout CGSize, subviews: Subviews) {}
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout CGSize) -> CGSize {
+        if let page = subviews.last(where: { $0[IsShown.self] }) { cache = page.sizeThatFits(ProposedViewSize(width: proposal.width, height: nil)) }
+        return cache
     }
 
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout CGSize) {
         for page in subviews { page.place(at: bounds.origin, proposal: ProposedViewSize(width: bounds.width, height: nil)) }
     }
 }

@@ -71,7 +71,10 @@ private struct NotchBackground: View {
             if isOpen { Color.clear.glass(in: shape) }
             VStack(spacing: 0) {
                 Color.black.frame(height: notchHeight)
-                LinearGradient(colors: [.black, .black.opacity(isOpen ? 0.5 : 1)], startPoint: .top, endPoint: .bottom)
+                LinearGradient(stops: [
+                    .init(color: .black, location: 0),
+                    .init(color: .black.opacity(isOpen ? 0.2 : 1), location: 0.4),
+                ], startPoint: .top, endPoint: .bottom)
             }
             .clipShape(shape)
         }

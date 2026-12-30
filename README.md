@@ -3,7 +3,7 @@
 A small macOS app that lives in the notch.
 
 - **Beside the notch:** what your Claude Code sessions are doing, most urgent first.
-- **Hover:** every session, plus memory, CPU, disk, network and battery.
+- **Hover:** the notch grows to show every session, plus memory, CPU, disk, network and battery.
 
 Written in Swift with no dependencies. Uses Liquid Glass on macOS 26 and the standard material on macOS 14 and 15.
 
@@ -32,4 +32,4 @@ Nothing leaves your Mac.
 ## Develop
 
 `NotchCore` holds the logic and tests and also builds on Linux (`swift test`). `Notch` is the app.
-GitHub Actions builds the app on a Mac for each push and saves it with screenshots.
+GitHub Actions runs the tests, builds the app on a Mac for each push and saves it with screenshots.

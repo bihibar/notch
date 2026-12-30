@@ -99,9 +99,9 @@ private struct NoteView: View {
         let document = read ?? calls.document(note)
         VStack(alignment: .leading, spacing: 12) {
             PageHeader(title: document?.title ?? note.title, back: { model.note = nil }) {
-                CircleButton("Copy notes and transcript", symbol: "doc.on.doc") { calls.copy(note) }
-                CircleButton("Open the file", symbol: "arrow.up.forward") { calls.open(note) }
-                CircleButton("Move to Trash", symbol: "trash") { calls.remove(note); model.note = nil }
+                CopyButton { calls.copy(note) }.help("Copy the notes and the transcript")
+                Button("Open") { calls.open(note) }.help("Open the file")
+                Button("Delete") { calls.remove(note); model.note = nil }.help("Move to the Trash")
             }
             FittedHeight(limit: 420) { ScrollView {
                 LongStack(count: document?.blocks.count ?? 0, spacing: 8) {
@@ -110,11 +110,13 @@ private struct NoteView: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .textSelection(.enabled)
-                .padding(.vertical, 6)
+                .padding(.top, 6)
+                .padding(.bottom, 24)
                 .padding(.horizontal, PanelSection.padding)
             }
             .scrollIndicators(.never)
             .scrollBounceBehavior(.basedOnSize) }
+            .modifier(FadedEdge())
         }
         .onChange(of: note, initial: true) { read = calls.document(note) }
     }

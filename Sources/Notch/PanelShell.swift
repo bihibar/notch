@@ -270,7 +270,6 @@ final class PanelShell: NSView {
     /// Hands the way from here to there to macOS.
     private func play() {
         let steps = isStill ? [edges.target] : edges.steps(), duration = Double(steps.count - 1) / Edges.rate, top = bounds.maxY
-        let wing = model.wingWidth
         func animate(_ layer: CALayer?, _ key: String, _ values: [Any]) {
             guard let layer else { return }
             guard steps.count > 1 else { layer.removeAnimation(forKey: key); return }
@@ -285,7 +284,7 @@ final class PanelShell: NSView {
             let paths = steps.map { $0.path(top: top) }
             shape.path = paths.last
             animate(shape, "path", paths)
-            for (view, x) in [(left, { (s: Outline) in s.left }), (right, { (s: Outline) in s.right - wing })] {
+            for (view, x) in [(left, { (s: Outline) in self.wing(.left, in: s) }), (right, { (s: Outline) in self.wing(.right, in: s) })] {
                 view.setFrameOrigin(NSPoint(x: x(steps.last!), y: top - model.notchSize.height))
                 guard let layer = view.layer else { continue }
                 let anchor = layer.anchorPoint.x * layer.bounds.width
@@ -301,13 +300,29 @@ final class PanelShell: NSView {
         return NSRect(x: open.left - Self.flare, y: bounds.maxY - edges.target.height, width: open.right - open.left + Self.flare * 2, height: VoiceGlow.height)
     }
 
+    /// Where one side is while the notch has this outline. Opening, what's in it slides from the middle of its place beside the notch into the
+    /// panel's columns: icons on the left, and the microphone on the right.
+    private func wing(_ side: WingView.Side, in outline: Outline) -> CGFloat {
+        let width = model.wingWidth, middle = PanelContent.margin + PanelColumns.symbol
+        let way = max(0, min(1, (outline.height - model.notchSize.height) / 100)), progress = way * way * (3 - 2 * way)
+        var shift = middle - width / 2
+        switch (model.bar, side) {
+        // More than one thing, or something wider: it starts where the icons do.
+        case (.agents(_, _, besideMusic: true), .left): shift = 18.5
+        case (.media, .left): shift = 20
+        case (.timer, .right), (.callNotes, .right), (.callReady, .right), (.dictation(.copied), .right): shift = 17
+        default: break
+        }
+        return side == .left ? outline.left + shift * progress : outline.right - width - shift * progress
+    }
+
     private func placeWings() {
         let wing = model.wingWidth, height = model.notchSize.height, x = edges.target
         still {
             for view in [left, right] { view.isHidden = wing == 0 }
             guard wing > 0 else { return }
-            left.frame = NSRect(x: x.left, y: bounds.maxY - height, width: wing, height: height)
-            right.frame = NSRect(x: x.right - wing, y: bounds.maxY - height, width: wing, height: height)
+            left.frame = NSRect(x: self.wing(.left, in: x), y: bounds.maxY - height, width: wing, height: height)
+            right.frame = NSRect(x: self.wing(.right, in: x), y: bounds.maxY - height, width: wing, height: height)
         }
     }
 

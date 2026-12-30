@@ -22,13 +22,19 @@ public struct AgentSession: Codable, Equatable, Identifiable, Sendable {
     public var updatedAt: Date
     /// The agent's process, used to drop sessions that died without saying so.
     public var pid: Int32?
+    /// "Codex" or "OpenCode". Claude Code when there's nothing here.
+    public var agent: String?
+    /// What its app calls the chat, where that's how to find it again.
+    public var title: String?
+    /// Looked up by the app, not by the hooks.
+    public var place: AgentPlace?
     /// Which subagent is blocked, when it isn't the main agent.
     var waitingAgent: String?
     /// What to go back to once a blocked subagent continues.
     var stateBeforeWait: AgentState?
 
     public init(id: String, cwd: String, state: AgentState = .idle, detail: String = "Ready",
-                since: Date, updatedAt: Date? = nil, pid: Int32? = nil) {
+                since: Date, updatedAt: Date? = nil, pid: Int32? = nil, agent: String? = nil, place: AgentPlace? = nil) {
         self.id = id
         self.cwd = cwd
         self.state = state
@@ -36,6 +42,8 @@ public struct AgentSession: Codable, Equatable, Identifiable, Sendable {
         self.since = since
         self.updatedAt = updatedAt ?? since
         self.pid = pid
+        self.agent = agent
+        self.place = place
     }
 
     public var name: String {

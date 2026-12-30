@@ -15,6 +15,7 @@ final class ConductorStore: @unchecked Sendable {
     }
 
     static let bundle = "com.conductor.app"
+    private static let place = AgentPlace(bundle: bundle, name: "Conductor", path: NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundle)?.path)
     private let file = FileManager.default.homeDirectoryForCurrentUser
         .appendingPathComponent("Library/Application Support/com.conductor.app/conductor.db").path
     private var lastChange: timespec?
@@ -67,7 +68,7 @@ final class ConductorStore: @unchecked Sendable {
             // Claude's own id where there is one: Claude Code's hooks report the same chat under it.
             let key = row(1) ?? id
             result.sessions.append(AgentSession(id: key, cwd: "/" + workspace.name.replacingOccurrences(of: "/", with: "∕"), state: state,
-                                                detail: "\(workspace.repo): \(detail)", since: row(4).flatMap(Self.date) ?? Date()))
+                                                detail: detail, since: row(4).flatMap(Self.date) ?? Date(), place: Self.place))
             result.owners[key] = owner
             result.chats[key] = id
         }

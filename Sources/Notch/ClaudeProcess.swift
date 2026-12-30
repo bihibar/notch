@@ -1,8 +1,16 @@
 import Foundation
 import NotchCore
+import os
+
+/// What answers questions. Kept alive between them.
+protocol AssistantProcess: AnyObject {
+    func send(_ text: String, isDictated: Bool, isCall: Bool, images: [Data], screen: String, window: String) throws
+    func interrupt()
+    func stop()
+}
 
 /// A running Claude Code that answers questions. Kept alive between questions so follow-ups are quick.
-final class ClaudeProcess {
+final class ClaudeProcess: AssistantProcess {
     private let process = Process()
     private let input = Pipe()
     private let output = Pipe()
@@ -43,7 +51,7 @@ final class ClaudeProcess {
         writer.async { [input] in try? input.fileHandleForWriting.write(contentsOf: line) }
     }
 
-    func send(_ text: String, isDictated: Bool = false, isCall: Bool = false, images: [Data] = [], screen: String = "", window: String = "") throws {
+    func send(_ text: String, isDictated: Bool, isCall: Bool, images: [Data], screen: String, window: String) throws {
         guard process.isRunning else { throw CocoaError(.fileWriteUnknown) }
         let message = try Assistant.message(text, isDictated: isDictated, isCall: isCall, images: images, screen: screen, window: window)
         // Pictures don't fit the pipe at once, and waiting for Claude to read them would freeze the panel.
@@ -57,16 +65,19 @@ final class ClaudeProcess {
 
     /// One question, one answer, no tools. The process is gone afterwards.
     static func ask(_ prompt: String, about text: String, directory: URL) async -> String? {
-        guard let location = await locate() else { return nil }
+        guard let location = await Programs.find("claude") else { return nil }
         let result = await Command.run(location.executable, [
             "-p", "--model", "haiku", "--tools", "", "--strict-mcp-config", "--setting-sources", "",
             "--disable-slash-commands", "--no-session-persistence", "--system-prompt", prompt,
         ], timeout: 180, input: Data(text.utf8), environment: ["PATH": location.path, Assistant.environmentKey: "1", "MAX_THINKING_TOKENS": "0"], directory: directory)
         return result.ok && !result.output.isEmpty ? result.output : nil
     }
+}
 
-    /// Finds `claude` the way the user's terminal would; apps opened from Finder don't get that PATH.
-    static func locate() async -> (executable: String, path: String)? {
+enum Programs {
+    /// Finds a program the way the user's terminal would; apps opened from Finder don't get that PATH.
+    static func find(_ name: String) async -> (executable: String, path: String)? {
+        if let known = known.withLock({ $0[name] }), FileManager.default.isExecutableFile(atPath: known.executable) { return known }
         let home = NSHomeDirectory()
         let shell = ProcessInfo.processInfo.environment["SHELL"] ?? "/bin/zsh"
         let mark = "notch-path:"
@@ -74,10 +85,15 @@ final class ClaudeProcess {
         let found = result.output.split(separator: "\n").last { $0.hasPrefix(mark) }?.dropFirst(mark.count)
         let usual = ["\(home)/.local/bin", "/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"]
         let folders = (found?.split(separator: ":").map(String.init) ?? []) + usual
-        let candidates = folders.map { $0 + "/claude" } + ["\(home)/.claude/local/claude"]
-        return candidates.first(where: FileManager.default.isExecutableFile(atPath:))
-            .map { ($0, folders.joined(separator: ":")) }
+        // Codex also comes inside its own app.
+        let extra = name == "claude" ? ["\(home)/.claude/local/claude"] : ["/Applications/Codex.app/Contents/Resources/codex"]
+        guard let program = (folders.map { $0 + "/" + name } + extra).first(where: FileManager.default.isExecutableFile(atPath:)) else { return nil }
+        let place = (executable: program, path: folders.joined(separator: ":"))
+        known.withLock { $0[name] = place }
+        return place
     }
+
+    private static let known = OSAllocatedUnfairLock<[String: (executable: String, path: String)]>(initialState: [:])
 }
 
 enum Command {

@@ -2,11 +2,16 @@
 
 A small macOS app that lives in the notch.
 
-- **Beside the notch:** what your Claude Code and Conductor sessions are doing, most urgent first.
+- **Beside the notch:** what your coding agents are doing, most urgent first.
+- **Agents, wherever they run:** Claude Code, Codex, OpenCode, Gemini CLI, Cursor, Amp, Aider and others, in a terminal, Conductor, T3 Code, the
+  Claude app or an editor. Each shows its project, the app it runs in, and whether it's working, done or needs you.
+- **Dictate:** hold the 🌐 (Fn) key and talk, or press it twice and once more when you're done. What you said goes in where the cursor is, in any app.
+  Escape throws it away. All of it happens on your Mac. Needs macOS 26.
 - **Talk:** press ⇧⌥Space, or the microphone, and speak. Your words appear as you say them, the answer replaces them as text, and it listens
   for what's next. It stays that way until you press Escape, which shows the conversation as a chat; Escape again closes it. Music pauses
   meanwhile. After a minute of silence it closes by itself. “Read answers aloud” in Settings speaks the answers too. Before macOS 26 it takes one question at a time.
 - **Music:** whatever plays in any app, browsers included, shows beside the notch at once. Open it for the cover, pause and next.
+  Several things at once each get a row, down to the browser tab; click one to go there.
 - **Timers and alarms:** “five minutes for the pasta”, or “wake me up at 7”. They go to macOS's own Clock, without a window, once
   you've added two shortcuts in Notch's settings. Until then, and for alarms that repeat or are more than a day away, Notch rings itself.
 - **Ask:** type instead. It answers, sets timers and alarms, adds reminders and events, finds files, controls music and
@@ -16,12 +21,12 @@ A small macOS app that lives in the notch.
 - **Direct messages:** "tell Sam I'm late" goes out in Slack or Discord, or in the chat that's open in your browser. It checks the name,
   the field and the text before it presses Return, and sends nothing if any of them is off.
 - **Memory and notes:** it remembers lasting facts you mention and keeps notes, as text files you can edit (Settings > Memory).
-- **Running sessions:** click one to open its chat in Claude, Conductor or the terminal. For Claude and Conductor, you can write to it from the notch.
+- **Running agents:** click one to read its last message and answer it from the notch, in Claude, Conductor, T3 Code, Terminal, iTerm and Ghostty. Others open.
 - **Pictures and the screen:** paste, drop or pick a picture, attach the screen, or ask "what's on my screen?"
 - **Conductor:** see workspaces by repository, switch with a click or by voice, and start new tasks.
 - **Calls:** notices a call in any app and offers to transcribe it. Waves beside the notch move with whoever is speaking, white for you and blue for the others; hover for the words as they're said. Afterwards you get notes and a transcript that says who said
   what. Needs macOS 26.
-- **Hover:** the panel comes out of the notch where your pointer is, with what's going on now. "More" unfolds the rest: idle agents, memory, CPU, disk and network.
+- **Hover:** the panel comes out of the notch where your pointer is, with what's going on now. Three agents show, the rest are one click away.
 
 Written in Swift with no dependencies. Uses Liquid Glass on macOS 26 and the standard material on macOS 14 and 15.
 
@@ -31,8 +36,11 @@ Needs Xcode 26 or its command line tools.
 
     scripts/build-app.sh --install
 
-It connects to Claude Code by itself, by adding hooks to `~/.claude/settings.json` (your previous file is kept as
-`settings.json.notch-backup`). Turn that off in Notch's settings, behind the gear. It needs Claude Code 2.1.335 or later.
+Questions and call notes need an AI: Claude, through Claude Code, or ChatGPT, through Codex. Notch uses the account you're signed in to there.
+Settings shows both, lets you choose, and helps you sign in.
+
+It also follows your Claude Code sessions, by adding hooks to `~/.claude/settings.json` (your previous file is kept as
+`settings.json.notch-backup`). Turn that off in Notch's settings. It needs Claude Code 2.1.335 or later.
 Sessions that were already open show up after you restart them.
 
 macOS asks for permission the first time you use the microphone, calendar, reminders or music. Using other apps needs
@@ -44,11 +52,14 @@ Privacy & Security. With an Apple Development certificate on the Mac, these last
 Claude Code runs `Notch hook` on each event. That updates one file per session in `~/.notch/sessions`, which the app watches.
 Session status never leaves your Mac.
 
-The assistant is Claude Code itself (Haiku), started in the background with your existing sign-in, so questions count
-towards your Claude usage. It gets web search and the fixed list of actions in `AssistantTool.swift`: no shell, and it can find
+Other agents don't have to be set up. For Codex, OpenCode and T3 Code, Notch reads the files they keep anyway. Any other is found by its process, and
+counts as working while its terminal keeps changing. A reply goes to the exact tab, through the terminal's own scripting, or nowhere.
+
+The assistant is Claude Code itself (Haiku) or Codex (your account's standard model), started in the background with your existing sign-in, so questions
+count towards your usage there. Neither gets your own tools or settings, and nothing is kept in their history. It gets web search and the fixed list of actions in `AssistantTool.swift`: no shell, and it can find
 and open files but not read or change them. It acts without asking, except for critical steps. `AppRules` decides which those are, and Claude
 can flag more; terminals, password managers and System
-Settings are off limits. Your questions, pictures, and anything an action returns, such as an app's text, go to Claude.
+Settings are off limits. Your questions, pictures, and anything an action returns, such as an app's text, go to the AI you chose, which this page calls Claude from here on.
 
 Speech is turned into text on your Mac on macOS 26. Earlier versions may use Apple's servers for some languages.
 
@@ -84,6 +95,8 @@ The glass is Apple's, with less blur than the system's setting. That uses privat
 
 ## Known limits
 
+- macOS lets apps control only one of several things playing at once, plus Spotify and Music. The others can be shown and opened, not paused.
+- Codex doesn't say when it waits for an approval, so it shows as working then. An unknown agent can't show "Needs you" either.
 - There's no wake word. Listening starts only with the shortcut or the microphone button.
 - Only sessions running on this Mac appear, not cloud ones.
 - Conductor has no way for other apps to press Create on a new task; Notch opens the right place.

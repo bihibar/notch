@@ -2,38 +2,301 @@ import NotchCore
 import ServiceManagement
 import SwiftUI
 
-/// The way to everything that isn't on the front page.
-private struct HomeFooter: View {
-    let model: AppModel
+/// The panel's two columns. Whatever is on the left starts where the field's text does, and symbols on the right are centered on its microphone.
+enum PanelColumns {
+    static let inset = PanelSection.padding
+    /// From the field's edge to the middle of the microphone, and to the middle of a symbol on the left.
+    static let symbol: CGFloat = 19
+    static let picture: CGFloat = 26
+    /// Buttons reach as far as the microphone's circle.
+    static let button: CGFloat = 5
+}
+
+/// Everything on the front page is a line like this: a picture, what it is, and where.
+struct ListRow<Picture: View, Trailing: View>: View {
+    let title: String
+    let detail: String
+    @ViewBuilder let picture: () -> Picture
+    @ViewBuilder let trailing: () -> Trailing
 
     var body: some View {
-        HStack(spacing: 8) {
-            Button { withAnimation(.smooth(duration: 0.25)) { model.showsMore.toggle() } } label: {
-                HStack(spacing: 6) {
-                    Text(model.showsMore ? "Less" : "More")
-                    Image(systemName: "chevron.down").font(.caption.weight(.semibold)).rotationEffect(.degrees(model.showsMore ? 180 : 0))
-                    if !model.showsMore, let warning { Label(warning, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange).padding(.leading, 4) }
-                }
-                .font(.callout.weight(.medium))
-                .foregroundStyle(.secondary)
-                .padding(.leading, PanelSection.padding)
-                .frame(minHeight: 32)
-                .contentShape(Rectangle())
+        HStack(spacing: 10) {
+            picture().frame(width: PanelColumns.picture, height: PanelColumns.picture)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(title).font(.body.weight(.medium))
+                if !detail.isEmpty { Text(detail).font(.subheadline).foregroundStyle(.secondary) }
             }
-            .buttonStyle(.plain)
-            .accessibilityValue(model.showsMore ? "Expanded" : "Collapsed")
-            Spacer()
-            if !model.conductor.workspaces.isEmpty { CircleButton("Conductor workspaces", symbol: "square.stack.3d.up.fill", size: 32) { model.page = .conductor } }
-            CircleButton("Past calls", symbol: "text.document.fill", size: 32) { model.page = .calls }
-            CircleButton("Settings", symbol: "gearshape.fill", size: 32) { model.page = .settings }
+            .lineLimit(1)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            // The words give way, never the buttons.
+            trailing().fixedSize()
+        }
+        .padding(.horizontal, PanelColumns.inset)
+        .frame(height: 44)
+        .contentShape(Rectangle())
+    }
+}
+
+/// A symbol as big as the apps' icons.
+struct RowSymbol: View {
+    let name: String
+    var color = Color.primary
+
+    var body: some View {
+        Image(systemName: name).font(.system(size: 13, weight: .medium)).foregroundStyle(color)
+            .frame(width: PanelColumns.picture, height: PanelColumns.picture).background(.white.opacity(0.1), in: RoundedRectangle(cornerRadius: 6, style: .continuous)).accessibilityHidden(true)
+    }
+}
+
+/// An app's own icon, small. Drawn once: the originals are up to a thousand points wide.
+@MainActor
+enum AppIcon {
+    private static var known: [String: NSImage] = [:]
+
+    static func image(_ path: String) -> NSImage {
+        if let image = known[path] { return image }
+        let icon = NSWorkspace.shared.icon(forFile: path), side = 128, small = 64
+        guard let whole = bitmap(side, { icon.draw(in: $0) }) else { return icon }
+        // Icons have a margin for their shadow, not all the same. Without it they line up with everything else.
+        var left = side, right = -1, top = side, bottom = -1
+        for y in 0..<side { for x in 0..<side where whole.colorAt(x: x, y: y).map({ $0.alphaComponent > 0.6 }) == true { left = min(left, x); right = max(right, x); top = min(top, y); bottom = max(bottom, y) } }
+        guard right > left, bottom > top else { return icon }
+        let size = CGFloat(max(right - left, bottom - top) + 1)
+        let from = NSRect(x: CGFloat(left + right + 1) / 2 - size / 2, y: CGFloat(side) - CGFloat(top + bottom + 1) / 2 - size / 2, width: size, height: size)
+        let image = NSImage(size: NSSize(width: 32, height: 32))
+        if let result = bitmap(small, { whole.draw(in: $0, from: from, operation: .copy, fraction: 1, respectFlipped: false, hints: nil) }) { image.addRepresentation(result) }
+        known[path] = image
+        return image
+    }
+
+    private static func bitmap(_ side: Int, _ draw: (NSRect) -> Void) -> NSBitmapImageRep? {
+        guard let bitmap = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: side, pixelsHigh: side, bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+                                            colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0), let context = NSGraphicsContext(bitmapImageRep: bitmap) else { return nil }
+        NSGraphicsContext.saveGraphicsState()
+        defer { NSGraphicsContext.restoreGraphicsState() }
+        NSGraphicsContext.current = context
+        context.imageInterpolation = .high
+        draw(NSRect(x: 0, y: 0, width: side, height: side))
+        return bitmap
+    }
+}
+
+/// An agent: which project, in which app, and how it's doing, all in words.
+struct AgentRow: View {
+    let session: AgentSession
+
+    var body: some View {
+        ListRow(title: session.name, detail: session.label) {
+            if let path = session.place?.path { Image(nsImage: AppIcon.image(path)).resizable().interpolation(.high).accessibilityHidden(true) } else { RowSymbol(name: "terminal") }
+        } trailing: {
+            HStack(spacing: 6) {
+                Text(session.stateName).font(.callout).foregroundStyle(session.state == .needsYou ? AnyShapeStyle(.orange) : AnyShapeStyle(.secondary))
+                if session.state != .idle { StateIcon(state: session.state).frame(width: 14).accessibilityHidden(true) }
+            }
+        }
+        .accessibilityElement(children: .combine)
+    }
+}
+
+/// What's going on now, and a way to the rest.
+struct HomeView: View {
+    let model: AppModel
+    @ObservedObject var calls: CallsModel
+    /// More than this and the rest are behind a button.
+    static let agentLimit = 3
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            ForEach(model.ringing) { timer in
+                ListRow(title: timer.alarm == nil ? "\(timer.label) is done" : timer.label, detail: timer.alarm == nil ? "Timer" : "Alarm") {
+                    RowSymbol(name: timer.alarm == nil ? "bell.fill" : "alarm.fill", color: .orange)
+                } trailing: {
+                    HStack(spacing: 8) {
+                        if timer.alarm != nil { Button("Snooze") { model.snooze(timer) } }
+                        Button("Stop") { model.dismissRinging() }.prominentGlassButton()
+                    }
+                    .modifier(RowButtons())
+                }
+            }
+            if calls.hasNews { CallSection(calls: calls, showLive: { model.page = .call }, read: model.read) }
+            if model.ai.isMissing {
+                ListRow(title: "Connect an AI", detail: "Claude or ChatGPT") { RowSymbol(name: "sparkles") } trailing: {
+                    Button("Connect") { model.page = .settings }.prominentGlassButton().modifier(RowButtons())
+                }
+            }
+            if let error = model.dictation.problem ?? model.connectError { Problem(text: error) }
+            agents
+            ForEach(model.media.rows) { MediaRow(row: $0, media: model.media) }
+            ForEach(model.timers.prefix(3)) { TimerRow(timer: $0, cancel: model.cancel) }
+            AskButton(assistant: model.assistant).padding(.top, 8)
+            footer.padding(.top, 10)
         }
     }
 
-    /// Folded away doesn't mean unnoticed.
-    private var warning: String? {
-        if (model.usage.memory?.fraction ?? 0) > 0.95 { return "Memory almost full" }
-        if (model.usage.disk?.fraction ?? 0) > 0.95 { return "Disk almost full" }
-        return nil
+    @ViewBuilder private var agents: some View {
+        let all = model.allSessions, shown = model.showsMore ? Array(all.prefix(9)) : Array(all.prefix(Self.agentLimit)), hidden = all.count - Self.agentLimit
+        ForEach(shown) { session in
+            Button { model.openChat(session) } label: { AgentRow(session: session) }.buttonStyle(ListButton()).help(session.detail)
+        }
+        if hidden > 0 {
+            Button { withAnimation(.smooth(duration: 0.25)) { model.showsMore.toggle() } } label: {
+                Text(model.showsMore ? "Show less" : "\(hidden) more").font(.callout).foregroundStyle(.secondary)
+                    // Under the names.
+                    .padding(.leading, PanelColumns.inset + PanelColumns.picture + 10)
+                    .frame(maxWidth: .infinity, minHeight: 32, alignment: .leading)
+            }
+            .buttonStyle(ListButton())
+            .accessibilityLabel(model.showsMore ? "Show fewer agents" : "Show \(hidden) more agents")
+        }
+    }
+
+    private var footer: some View {
+        HStack(spacing: 18) {
+            LinkButton("Calls") { model.page = .calls }
+            if !model.conductor.workspaces.isEmpty { LinkButton("Conductor") { model.page = .conductor } }
+            Spacer()
+            LinkButton("Settings") { model.page = .settings }
+        }
+        .padding(.horizontal, PanelColumns.inset)
+    }
+}
+
+/// Something that went wrong, in words.
+private struct Problem: View {
+    let text: String
+
+    var body: some View {
+        Label(text, systemImage: "exclamationmark.triangle.fill").font(.callout).symbolRenderingMode(.multicolor)
+            .fixedSize(horizontal: false, vertical: true).padding(.horizontal, PanelColumns.inset).padding(.vertical, 8)
+    }
+}
+
+/// Buttons at the end of a line, out to where the microphone's circle ends.
+struct RowButtons: ViewModifier {
+    func body(content: Content) -> some View { content.padding(.trailing, PanelColumns.button - PanelColumns.inset) }
+}
+
+/// A line that can be clicked, lit up from one edge of the field to the other.
+struct ListButton: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View { Line(configuration: configuration) }
+
+    private struct Line: View {
+        let configuration: Configuration
+        @State private var isHovered = false
+
+        var body: some View {
+            configuration.label
+                .background(.white.opacity(configuration.isPressed ? 0.16 : isHovered ? 0.08 : 0), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .contentShape(Rectangle())
+                .onHover { isHovered = $0 }
+        }
+    }
+}
+
+/// A word that leads somewhere.
+struct LinkButton: View {
+    let title: String
+    let action: () -> Void
+    @State private var isHovered = false
+
+    init(_ title: String, action: @escaping () -> Void) {
+        self.title = title
+        self.action = action
+    }
+
+    var body: some View {
+        Button(action: action) {
+            Text(title).font(.callout).foregroundStyle(isHovered ? .primary : .secondary).frame(minHeight: 24).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { isHovered = $0 }
+    }
+}
+
+/// Says that it worked, right where it was pressed.
+struct CopyButton: View {
+    let copy: () -> Void
+    @State private var copied = 0
+
+    var body: some View {
+        Button {
+            copy()
+            copied += 1
+        } label: {
+            // As wide as the longer of the two, so nothing beside it moves.
+            ZStack {
+                Text("Copied").foregroundStyle(.green).opacity(copied > 0 ? 1 : 0)
+                Text("Copy").opacity(copied > 0 ? 0 : 1)
+            }
+        }
+        .animation(.easeOut(duration: 0.15), value: copied > 0)
+        .accessibilityLabel(copied > 0 ? "Copied" : "Copy")
+        .task(id: copied) {
+            guard copied > 0 else { return }
+            try? await Task.sleep(for: .seconds(1.6))
+            if !Task.isCancelled { copied = 0 }
+        }
+    }
+}
+
+/// Text fades out at an edge it goes on behind, instead of being cut through.
+struct FadedEdge: ViewModifier {
+    var height: CGFloat = 20
+
+    func body(content: Content) -> some View {
+        content.mask { VStack(spacing: 0) { Color.black; LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom).frame(height: height) } }
+    }
+}
+
+private struct CallSection: View {
+    @ObservedObject var calls: CallsModel
+    let showLive: () -> Void
+    let read: (CallsModel.Note) -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            switch calls.phase {
+            case .none: EmptyView()
+            case .detected(let app):
+                ListRow(title: "\(app) call", detail: calls.isAsking ? "Tell the others first" : "Not transcribed") { RowSymbol(name: "phone.fill", color: .green) } trailing: {
+                    HStack(spacing: 8) {
+                        if calls.isAsking { Button("Not now") { calls.decline() } }
+                        Button("Transcribe") { calls.transcribe() }.prominentGlassButton()
+                    }
+                    .modifier(RowButtons())
+                }
+            case .transcribing(let app, let since):
+                HStack(spacing: 0) {
+                    Button(action: showLive) {
+                        ListRow(title: "\(app) call", detail: "Transcribing") { RowSymbol(name: "record.circle", color: .red) } trailing: {
+                            TimelineView(.periodic(from: since, by: 1)) { context in
+                                Text(Format.elapsed(context.date.timeIntervalSince(since))).font(.callout).monospacedDigit().foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                    .buttonStyle(ListButton())
+                    .help("Show the transcript")
+                    Button("Stop") { calls.stop() }.padding(.trailing, PanelColumns.button)
+                }
+            case .writing:
+                HStack(spacing: 10) {
+                    StepRing(step: calls.step).frame(width: 16, height: 16).frame(width: PanelColumns.picture, height: PanelColumns.picture)
+                    VStack(alignment: .leading, spacing: 1) {
+                        ShimmerText(calls.step.label).id(calls.step)
+                        Text(calls.step == .saving ? "The transcript is next" : "The transcript is ready").font(.subheadline).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    if calls.step != .saving, let note = calls.notes.first { Button("Read") { read(note) }.modifier(RowButtons()) }
+                }
+                .padding(.horizontal, PanelColumns.inset)
+                .frame(height: 44)
+            }
+            if let problem = calls.problem { Problem(text: problem) }
+            if let note = calls.latest {
+                Button { read(note) } label: { ListRow(title: note.title, detail: "Call notes are ready") { RowSymbol(name: "text.document.fill") } trailing: { Text("Read").font(.callout).foregroundStyle(.secondary) } }
+                    .buttonStyle(ListButton())
+            }
+        }
     }
 }
 
@@ -64,132 +327,6 @@ private struct UsageSection: View {
         .help(detail ?? name)
         .accessibilityElement(children: .combine)
         .accessibilityValue(detail ?? "")
-    }
-}
-
-/// What matters now, and a way to the rest.
-struct HomeView: View {
-    let model: AppModel
-    @ObservedObject var calls: CallsModel
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            ForEach(model.ringing) { timer in
-                HStack(spacing: 8) {
-                    Image(systemName: timer.alarm == nil ? "bell.fill" : "alarm.fill").foregroundStyle(.orange).frame(width: 20).accessibilityHidden(true)
-                    Text(timer.alarm == nil ? "\(timer.label) is done" : timer.label).font(.headline).lineLimit(1)
-                    Spacer()
-                    if timer.alarm != nil { Button("Snooze") { model.snooze(timer) } }
-                    Button("Stop") { model.dismissRinging() }.prominentGlassButton()
-                }
-                .modifier(PanelSection())
-            }
-            // Left out while there's nothing to say, or the empty space around it stays.
-            if calls.hasNews { CallSection(calls: calls, showLive: { model.page = .call }, read: model.read).modifier(PanelSection()) }
-            if model.media.isShown { MediaRow(media: model.media) }
-            if let error = model.connectError {
-                Label(error, systemImage: "exclamationmark.triangle.fill").font(.callout).symbolRenderingMode(.multicolor)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            let agents = Array(model.activeSessions.prefix(3))
-            if !agents.isEmpty {
-                VStack(alignment: .leading, spacing: 2) {
-                    SectionTitle("Agents").padding(.bottom, 4)
-                    ForEach(agents) { session in open(session) { SessionRow(session: session) } }
-                }
-                .modifier(PanelSection())
-            }
-            if let timer = model.timers.first { TimerRow(timer: timer, cancel: model.cancel).modifier(PanelSection()) }
-            AskButton(assistant: model.assistant)
-            // Stays where it is, and the rest unfolds below it.
-            HomeFooter(model: model)
-            if model.showsMore { more(than: agents).transition(.opacity) }
-        }
-    }
-
-    @ViewBuilder private func more(than agents: [AgentSession]) -> some View {
-        let others = model.allSessions.filter { session in !agents.contains { $0.id == session.id } }.prefix(6)
-        if !others.isEmpty {
-            VStack(alignment: .leading, spacing: 2) {
-                SectionTitle("Other agents").padding(.bottom, 4)
-                ForEach(others) { session in
-                    open(session) { if session.state == .idle { IdleSessionRow(session: session) } else { SessionRow(session: session) } }
-                }
-            }
-            .modifier(PanelSection())
-        }
-        let timers = model.timers.dropFirst().prefix(5)
-        if !timers.isEmpty {
-            VStack(alignment: .leading, spacing: 4) { ForEach(timers) { TimerRow(timer: $0, cancel: model.cancel) } }.modifier(PanelSection())
-        }
-        UsageSection(model: model)
-    }
-
-    private func open(_ session: AgentSession, @ViewBuilder label: () -> some View) -> some View {
-        Button { model.openChat(session) } label: { label() }
-            .buttonStyle(RowButton())
-            .help("Open its chat")
-    }
-}
-
-private struct CallSection: View {
-    @ObservedObject var calls: CallsModel
-    let showLive: () -> Void
-    let read: (CallsModel.Note) -> Void
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            switch calls.phase {
-            case .none: EmptyView()
-            case .detected(let app):
-                VStack(alignment: .leading, spacing: 8) {
-                    HStack {
-                        Label("\(app) call", systemImage: "phone.fill").font(.headline).lineLimit(1)
-                        Spacer()
-                        if calls.isAsking { Button("Not now") { calls.decline() } }
-                        Button("Transcribe") { calls.transcribe() }.prominentGlassButton()
-                    }
-                    if calls.isAsking {
-                        Text("Let the others know first. Some places require it.").font(.subheadline).foregroundStyle(.secondary)
-                    }
-                }
-            case .transcribing(let app, let since):
-                HStack(spacing: 8) {
-                    Text("Transcribing \(app)").font(.headline).lineLimit(1)
-                    Spacer()
-                    TimelineView(.periodic(from: since, by: 1)) { context in
-                        Text(Format.elapsed(context.date.timeIntervalSince(since))).monospacedDigit().foregroundStyle(.secondary)
-                    }
-                    CircleButton("Show the transcript", symbol: "text.bubble", action: showLive)
-                    Button("Stop") { calls.stop() }
-                }
-            case .writing:
-                HStack(spacing: 10) {
-                    StepRing(step: calls.step).frame(width: 16, height: 16)
-                    VStack(alignment: .leading, spacing: 1) {
-                        ShimmerText(calls.step.label).id(calls.step)
-                        Text(calls.step == .saving ? "The transcript is next" : "The transcript is ready").font(.subheadline).foregroundStyle(.secondary)
-                    }
-                    Spacer()
-                    if calls.step != .saving, let note = calls.notes.first { Button("Read") { read(note) } }
-                }
-            }
-            if let problem = calls.problem {
-                Label(problem, systemImage: "exclamationmark.triangle.fill").font(.callout).symbolRenderingMode(.multicolor)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            if let note = calls.latest {
-                HStack(spacing: 8) {
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text(note.title).font(.headline).lineLimit(1)
-                        Text(calls.ready == nil ? "Call notes" : "Call notes are ready").font(.subheadline).foregroundStyle(.secondary)
-                    }
-                    Spacer()
-                    Button("Read") { read(note) }
-                    CircleButton("Remove from here", symbol: "xmark") { calls.dismiss(note) }
-                }
-            }
-        }
     }
 }
 
@@ -306,11 +443,17 @@ struct ChatPage: View {
         // Its state keeps changing while the page is open.
         let session = model.allSessions.first { $0.id == chat.session.id } ?? chat.session
         VStack(alignment: .leading, spacing: 12) {
-            PageHeader(title: session.name, subtitle: session.detail, back: model.closeChat) {
-                if let host = chat.host { CircleButton("Open in \(host.name)", symbol: "arrow.up.right") { model.showChat() } }
+            PageHeader(title: session.name, subtitle: session.label, back: model.closeChat) {
+                if let host = chat.host { Button("Open") { model.showChat() }.help("Open it in \(host.name)") }
             }
             // What it said last is what there is to answer. While it works on something else, that's old news.
-            if let message = chat.message, session.state != .working {
+            if session.state == .working {
+                HStack(spacing: 8) {
+                    StateIcon(state: .working)
+                    Text(session.detail).foregroundStyle(.secondary).lineLimit(1)
+                }
+                .padding(.horizontal, PanelSection.padding)
+            } else if let message = chat.message {
                 FittedHeight(limit: 190) { ScrollView {
                     Text(Self.styled(message)).font(.body).lineSpacing(2).textSelection(.enabled)
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -323,7 +466,7 @@ struct ChatPage: View {
             // There while its app is still being looked for, or the panel would grow once it's found.
             if chat.host?.takesMessages != false {
                 HStack(spacing: 6) {
-                    TextField("Message \(session.name)", text: $model.reply, axis: .vertical)
+                    TextField(chat.host.map { "Reply in \($0.name)" } ?? "Reply", text: $model.reply, axis: .vertical)
                         .lineLimit(1...4)
                         .textFieldStyle(.plain)
                         .onSubmit { model.sendReply() }
@@ -335,18 +478,18 @@ struct ChatPage: View {
                 .padding(5)
                 .glassSurface(RoundedRectangle(cornerRadius: 20, style: .continuous))
             }
-            Text(note).font(.subheadline).foregroundStyle(isFailed ? AnyShapeStyle(.orange) : AnyShapeStyle(.secondary)).fixedSize(horizontal: false, vertical: true)
-                .multilineTextAlignment(.center).frame(maxWidth: .infinity)
+            if let note { Text(note).font(.subheadline).foregroundStyle(isFailed ? AnyShapeStyle(.orange) : AnyShapeStyle(.secondary)).fixedSize(horizontal: false, vertical: true)
+                .multilineTextAlignment(.center).frame(maxWidth: .infinity) }
         }
     }
 
     private var isFailed: Bool { if case .failed = chat.state { return true } else { return false } }
 
-    private var note: String {
-        guard let host = chat.host else { return "Looking for its chat" }
+    /// The field says where a reply goes. This is only for what the user has to know.
+    private var note: String? {
+        guard let host = chat.host else { return nil }
         switch chat.state {
-        // Once sent, the empty field and the agent getting to work say so.
-        case .ready, .sent: return host.takesMessages ? "Goes to its chat in \(host.name)." : "Answer it in \(host.name)."
+        case .ready, .sent: return host.takesMessages ? nil : "Answer it in \(host.name)."
         case .sending: return "Sending to \(host.name)"
         case .failed(let reason): return reason
         }
@@ -365,6 +508,57 @@ struct SettingsPage: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             PageHeader(title: "Settings") { model.page = .home }
+            FittedHeight(limit: 480) { ScrollView { settings.padding(.bottom, 20) }.scrollIndicators(.never).scrollBounceBehavior(.basedOnSize) }
+                .modifier(FadedEdge())
+                .padding(.bottom, -PanelContent.margin)
+        }
+        // Again when the user comes back from adding them.
+        .task(id: isShown) {
+            while isShown, !Task.isCancelled {
+                hasClock = await ClockApp.added().count == ClockApp.Shortcut.allCases.count
+                if hasClock { return }
+                try? await Task.sleep(for: .seconds(3))
+            }
+        }
+    }
+
+    private var settings: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            group("AI") {
+                ForEach(AI.allCases, id: \.self) { ai in
+                    if ai != AI.allCases.first { Divider() }
+                    action(ai.name, status(ai)) { control(ai) }
+                }
+            }
+            .task(id: isShown) {
+                while isShown, !Task.isCancelled {
+                    await model.ai.look()
+                    // While something is still to be set up, it happens in another window.
+                    try? await Task.sleep(for: .seconds(model.ai.states.values.contains { $0 != .connected } ? 3 : 30))
+                }
+            }
+            if Dictation.isAvailable {
+                group("Dictation") {
+                    Toggle(isOn: Binding(get: { model.dictation.isOn }, set: { model.dictation.isOn = $0 })) {
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text("Dictate with the \(Image(systemName: "globe")) key").accessibilityLabel("Dictate with the Globe key")
+                            Text("Hold it and talk, or press it twice.").font(.subheadline).foregroundStyle(.secondary)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .toggleStyle(.switch)
+                    if model.dictation.isOn, !Permission.accessibility.isGranted {
+                        Divider()
+                        action("Allow it to type", "Turn on Notch under Accessibility.") { Button("Open") { Permission.accessibility.openSettings() } }
+                    }
+                    if model.dictation.isOn, Dictation.isKeyShared {
+                        Divider()
+                        action("macOS uses this key too", "Set it to Do Nothing under Keyboard.") {
+                            Button("Open") { NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.Keyboard-Settings.extension")!) }
+                        }
+                    }
+                }
+            }
             group("General") {
                 row("Open at login", nil, Binding(get: { opensAtLogin }, set: { on in
                     try? on ? SMAppService.mainApp.register() : SMAppService.mainApp.unregister()
@@ -373,7 +567,7 @@ struct SettingsPage: View {
                 }))
                 .task(id: isShown) { if isShown { opensAtLogin = await AtLogin.look() } }
                 Divider()
-                row("Connect to Claude Code", "Shows what your sessions are doing.",
+                row("Follow Claude Code", "Shows what your sessions are doing.",
                     Binding(get: { model.connectsClaude }, set: { model.setConnectsClaude($0) }))
                 if let error = model.connectError { Text(error).font(.subheadline).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true) }
                 if #available(macOS 26.0, *) {
@@ -390,7 +584,7 @@ struct SettingsPage: View {
                 group("Calls") {
                     row("Transcribe without asking", "The recording is deleted afterwards.", $calls.isAutomatic)
                     Divider()
-                    row("Keep calls on this Mac", "Notes are rougher without Claude.", $calls.staysHere)
+                    row("Keep calls on this Mac", "Notes are rougher without your AI.", $calls.staysHere)
                     if !calls.isPrepared {
                         Divider()
                         action("Tell voices apart", "Also hears names better. \(CallHelper.size).") {
@@ -398,6 +592,10 @@ struct SettingsPage: View {
                         }
                     }
                 }
+            }
+            VStack(alignment: .leading, spacing: 6) {
+                SectionTitle("This Mac").padding(.leading, PanelSection.padding)
+                UsageSection(model: model)
             }
             HStack(spacing: 8) {
                 Button("Call notes") {
@@ -412,12 +610,25 @@ struct SettingsPage: View {
                 Button("Quit Notch") { NSApp.terminate(nil) }
             }
         }
-        // Again when the user comes back from adding them.
-        .task(id: isShown) {
-            while isShown, !Task.isCancelled {
-                hasClock = await ClockApp.added().count == ClockApp.Shortcut.allCases.count
-                if hasClock { return }
-                try? await Task.sleep(for: .seconds(3))
+    }
+
+    private func status(_ ai: AI) -> String {
+        switch model.ai.states[ai] {
+        case nil: return "Checking"
+        case .missing: return "Needs \(ai.programName), which isn't installed"
+        case .signedOut: return "Not signed in"
+        case .connected: return model.ai.chosen == ai ? "Answers questions and writes up calls" : "Connected"
+        }
+    }
+
+    @ViewBuilder private func control(_ ai: AI) -> some View {
+        switch model.ai.states[ai] {
+        case nil: ProgressView().controlSize(.small)
+        case .missing: Button("Get") { NSWorkspace.shared.open(ai.download) }.accessibilityLabel("Get \(ai.programName)")
+        case .signedOut: Button("Sign in") { Task { await ai.signIn(in: model.assistant.directory) } }.accessibilityLabel("Sign in to \(ai.name)")
+        case .connected:
+            if model.ai.chosen == ai { Label("In use", systemImage: "checkmark").font(.callout).foregroundStyle(.secondary) } else {
+                Button("Use") { model.ai.choose(ai) }.accessibilityLabel("Use \(ai.name)")
             }
         }
     }

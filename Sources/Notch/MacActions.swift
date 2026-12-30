@@ -19,7 +19,9 @@ final class MacActions {
     }
 
     func stop() { apps.stop() }
-    func reply(_ text: String, in host: SessionHost) async throws { try await apps.reply(text, in: host) }
+    func reply(_ text: String, in host: SessionHost) async throws {
+        if case .terminal(let bundle, let tty) = host { try await TerminalTab.send(text, bundle, tty) } else { try await apps.reply(text, in: host) }
+    }
     func glance() async -> String { await apps.glance() }
 
     func perform(_ tool: String, _ input: ToolInput) async throws -> ToolReply {

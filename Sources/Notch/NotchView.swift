@@ -175,6 +175,15 @@ struct WingView: View {
                 TimelineView(.periodic(from: timer.end, by: 1)) { context in
                     Text(timer.remaining(at: context.date)).foregroundStyle(.orange)
                 }
+            case (.dictation(let phase), .left):
+                switch phase {
+                case .writing: WorkingDots().accessibilityLabel("Writing")
+                case .copied: Image(systemName: "checkmark.circle.fill").foregroundStyle(.green).accessibilityHidden(true)
+                case .failed: Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange).accessibilityLabel(model.dictation.problem ?? "Dictation failed")
+                default: Image(systemName: "mic.fill").foregroundStyle(.white).accessibilityLabel("Dictating")
+                }
+            case (.dictation(let phase), .right):
+                if phase == .copied { Text("Copied") } else if phase != .failed { VoiceWaves(voice: model.dictation.voice).accessibilityHidden(true) }
             case (.call(let since), .left):
                 Image(systemName: since == nil ? "phone.fill" : "record.circle").foregroundStyle(since == nil ? .green : .red)
                     .accessibilityLabel(since == nil ? "On a call" : "Transcribing a call")
@@ -234,65 +243,25 @@ struct TimerRow: View {
     let cancel: (Countdown) -> Void
 
     var body: some View {
-        HStack(spacing: 10) {
-            Image(systemName: timer.alarm == nil ? "timer" : "alarm").foregroundStyle(.orange).frame(width: 20).accessibilityHidden(true)
-            Text(timer.label).font(.headline).lineLimit(1)
-            Spacer()
-            if let alarm = timer.alarm {
-                let time = Alarm.describe(timer.end)
-                Text(alarm.repeats.map { "\(time), \($0)" } ?? time).monospacedDigit().foregroundStyle(.secondary).lineLimit(1)
-            } else {
+        ListRow(title: timer.label, detail: kind) { RowSymbol(name: timer.alarm == nil ? "timer" : "alarm", color: .orange) } trailing: {
+            if timer.alarm != nil { Text(Alarm.describe(timer.end)).monospacedDigit().foregroundStyle(.secondary).lineLimit(1) } else {
                 TimelineView(.periodic(from: timer.end, by: 1)) { context in
                     Text(timer.remaining(at: context.date)).monospacedDigit().foregroundStyle(.secondary)
                 }
             }
-            Button { cancel(timer) } label: { Image(systemName: "xmark.circle.fill").font(.title3).frame(width: 28, height: 28).contentShape(Rectangle()) }
+            Button { cancel(timer) } label: { Image(systemName: "xmark").font(.callout.weight(.medium)).frame(width: 28, height: 28).contentShape(Rectangle()) }
                 .buttonStyle(.plain)
-                .padding(.trailing, -6)
+                .padding(.trailing, PanelColumns.symbol - 14 - PanelColumns.inset)
                 .foregroundStyle(.secondary)
                 .accessibilityLabel("Cancel \(timer.label)")
                 .help("Cancel")
         }
     }
-}
 
-struct SessionRow: View {
-    let session: AgentSession
-
-    var body: some View {
-        HStack(spacing: 10) {
-            StateIcon(state: session.state).frame(width: 20)
-            VStack(alignment: .leading, spacing: 1) {
-                Text(session.name).font(.headline)
-                Text(session.detail).font(.subheadline).foregroundStyle(.secondary)
-            }
-            .lineLimit(1)
-            Spacer(minLength: 8)
-            TimelineView(ElapsedSchedule(since: session.since)) { context in
-                Text(Format.elapsed(context.date.timeIntervalSince(session.since)))
-                    .font(.subheadline.monospacedDigit())
-                    .foregroundStyle(.secondary)
-            }
-        }
-        .accessibilityElement(children: .combine)
-    }
-}
-
-/// One that isn't doing anything. Its name and how long are all there is to say.
-struct IdleSessionRow: View {
-    let session: AgentSession
-
-    var body: some View {
-        HStack(spacing: 10) {
-            StateIcon(state: session.state).frame(width: 20)
-            Text(session.name).lineLimit(1)
-            Spacer(minLength: 8)
-            TimelineView(ElapsedSchedule(since: session.since)) { context in
-                Text(Format.elapsed(context.date.timeIntervalSince(session.since))).font(.subheadline.monospacedDigit()).foregroundStyle(.secondary)
-            }
-        }
-        .frame(minHeight: 20)
-        .accessibilityElement(children: .combine)
+    /// Nothing under a timer that's called "Timer" anyway.
+    private var kind: String {
+        let kind = timer.alarm.map { $0.repeats.map { "Alarm, \($0)" } ?? "Alarm" } ?? "Timer"
+        return kind == timer.label ? "" : kind
     }
 }
 

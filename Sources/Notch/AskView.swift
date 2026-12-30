@@ -258,9 +258,8 @@ struct AskButton: View {
         HStack(spacing: 6) {
             Button { assistant.open() } label: {
                 HStack {
-                    Text("Ask or tell it what to do")
+                    Text("Ask anything")
                     Spacer()
-                    Text(HotKey.label).font(.callout)
                 }
                 .foregroundStyle(.secondary)
                 .padding(.leading, PanelSection.padding - 5)
@@ -268,6 +267,7 @@ struct AskButton: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .help("Ask anything, or press \(HotKey.label) to talk")
             CircleButton("Speak", symbol: "mic.fill") {
                 assistant.open()
                 assistant.talk()

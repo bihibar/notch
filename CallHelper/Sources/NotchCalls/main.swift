@@ -4,9 +4,10 @@ import Foundation
 
 // NotchCalls prepare <models>             downloads what's missing
 // NotchCalls words <models> <recording>…  reads {"words": [names to expect], "language": "en"}, prints the words in each recording
+// NotchCalls dictate <models>             gets ready, then waits for {"words", "language", "recording"} on one line
 // NotchCalls voices <models> <recording>  prints who spoke when
 
-struct Request: Codable { var words: [String] = []; var language: String? }
+struct Request: Codable { var words: [String] = []; var language: String?; var recording: String? }
 struct Word: Codable { var text: String; var start: Double; var end: Double }
 struct Turn: Codable { var speaker: String; var start: Double; var end: Double }
 
@@ -23,7 +24,7 @@ let models = URL(fileURLWithPath: arguments[2], isDirectory: true)
 let speech = models.appendingPathComponent("parakeet-redux", isDirectory: true), voices = models.appendingPathComponent("voices", isDirectory: true)
 let recordings = arguments.dropFirst(3).map { URL(fileURLWithPath: $0) }
 // After everything else, but not so far behind that the notes take minutes.
-if arguments[1] != "prepare" { setpriority(PRIO_PROCESS, 0, 10) }
+if arguments[1] != "prepare", arguments[1] != "dictate" { setpriority(PRIO_PROCESS, 0, 10) }
 
 /// On the graphics chip, because for the Neural Engine the system would unpack this model into 1.1 GB on disk.
 func speechModels() async throws -> AsrModels { try await AsrModels.downloadAndLoad(to: speech, version: .redux, encoderComputeUnits: .cpuAndGPU) }
@@ -41,6 +42,12 @@ func voiceManager() async throws -> OfflineDiarizerManager {
     return manager
 }
 
+func words(in recording: URL, _ manager: AsrManager, language: String?) async throws -> [Word] {
+    var state = TdtDecoderState.make(decoderLayers: await manager.decoderLayerCount)
+    let heard = try await manager.transcribeDiskBacked(recording, decoderState: &state, language: language.flatMap(Language.init(rawValue:)))
+    return buildWordTimings(from: heard.tokenTimings ?? []).map { Word(text: $0.word, start: $0.startTime, end: $0.endTime) }
+}
+
 do {
     switch arguments[1] {
     case "prepare":
@@ -53,11 +60,19 @@ do {
         await manager.setCustomVocabulary(request.words.map { CustomVocabularyTerm(text: $0) })
         var result: [[Word]] = []
         for recording in recordings {
-            var state = TdtDecoderState.make(decoderLayers: await manager.decoderLayerCount)
-            let heard = try await manager.transcribeDiskBacked(recording, decoderState: &state, language: request.language.flatMap(Language.init(rawValue:)))
-            result.append(buildWordTimings(from: heard.tokenTimings ?? []).map { Word(text: $0.word, start: $0.startTime, end: $0.endTime) })
+            result.append(try await words(in: recording, manager, language: request.language))
         }
         try reply(result)
+    case "dictate":
+        // Started when the user starts talking, so that it's ready by the time they stop.
+        let manager = AsrManager(config: .init(parallelChunkConcurrency: 1))
+        try await manager.loadModels(speechModels())
+        // The first time takes a second longer than any after it, so that one is spent on silence.
+        var state = TdtDecoderState.make(decoderLayers: await manager.decoderLayerCount)
+        _ = try? await manager.transcribe([Float](repeating: 0, count: 16000), decoderState: &state)
+        guard let line = readLine(), let request = try? JSONDecoder().decode(Request.self, from: Data(line.utf8)), let recording = request.recording else { exit(0) }
+        await manager.setCustomVocabulary(request.words.map { CustomVocabularyTerm(text: $0) })
+        try reply(try await words(in: URL(fileURLWithPath: recording), manager, language: request.language))
     case "voices":
         guard let recording = recordings.first else { fail("A recording is needed.") }
         try reply(try await voiceManager().process(recording).segments.map {

@@ -7,24 +7,32 @@ enum SessionHost: Equatable {
     case claude(chat: String, title: String)
     case conductor(workspace: ConductorWorkspace, chat: String?)
     case terminal(bundle: String, tty: String)
+    /// One of several chats in an app without links to them.
+    case thread(pid_t, title: String)
     case other(pid_t)
 
     private static let claudeApp = "com.anthropic.claudefordesktop"
 
     /// Reads a few files, so not on the main thread.
     static func find(_ session: AgentSession) -> SessionHost? {
+        if let title = session.title, !title.isEmpty, let app = running(session.place) { return .thread(app.processIdentifier, title: title) }
         var pid = session.pid ?? 0, tty = ""
         for _ in 0..<12 where pid > 1 {
             guard let parent = parent(of: pid) else { break }
             if tty.isEmpty { tty = parent.tty }
             if let app = NSRunningApplication(processIdentifier: pid), app.activationPolicy == .regular, let bundle = app.bundleIdentifier {
                 if bundle == claudeApp, let chat = claudeChat(session.id) { return chat }
-                if ["com.apple.Terminal", "com.googlecode.iterm2"].contains(bundle), !tty.isEmpty { return .terminal(bundle: bundle, tty: tty) }
+                if TerminalTab.apps.contains(bundle), !tty.isEmpty { return .terminal(bundle: bundle, tty: tty) }
                 return .other(pid)
             }
             pid = parent.pid
         }
-        return claudeChat(session.id)
+        if let app = running(session.place) { return .other(app.processIdentifier) }
+        return session.agent == nil ? claudeChat(session.id) : nil
+    }
+
+    private static func running(_ place: AgentPlace?) -> NSRunningApplication? {
+        place?.path.flatMap { path in NSWorkspace.shared.runningApplications.first { $0.bundleURL?.path == path } }
     }
 
     private static func parent(of pid: pid_t) -> (pid: pid_t, tty: String)? {
@@ -51,8 +59,8 @@ enum SessionHost: Equatable {
         switch self {
         case .claude: return "Claude"
         case .conductor: return "Conductor"
-        case .terminal(let bundle, _): return bundle == "com.apple.Terminal" ? "Terminal" : "iTerm"
-        case .other(let pid): return NSRunningApplication(processIdentifier: pid)?.localizedName ?? "its app"
+        case .terminal(let bundle, _): return NSRunningApplication.runningApplications(withBundleIdentifier: bundle).first?.localizedName ?? "the terminal"
+        case .thread(let pid, _), .other(let pid): return NSRunningApplication(processIdentifier: pid)?.localizedName ?? "its app"
         }
     }
 
@@ -60,8 +68,8 @@ enum SessionHost: Equatable {
     var takesMessages: Bool {
         switch self {
         case .claude(_, let title): return !title.isEmpty
-        case .conductor: return true
-        case .terminal, .other: return false
+        case .conductor, .terminal, .thread: return true
+        case .other: return false
         }
     }
 
@@ -71,7 +79,7 @@ enum SessionHost: Equatable {
         case .claude: bundle = Self.claudeApp
         case .conductor: bundle = ConductorStore.bundle
         case .terminal(let id, _): bundle = id
-        case .other(let pid): return NSRunningApplication(processIdentifier: pid)
+        case .thread(let pid, _), .other(let pid): return NSRunningApplication(processIdentifier: pid)
         }
         return NSRunningApplication.runningApplications(withBundleIdentifier: bundle).first
     }
@@ -86,42 +94,9 @@ enum SessionHost: Equatable {
         case .conductor(let workspace, let chat):
             if let url = Conductor.link(workspace: workspace.id, session: chat ?? workspace.activeSession) { NSWorkspace.shared.open(url) }
         case .terminal(let bundle, let tty):
-            // The tty comes from the system and goes in as an argument, never as part of the script.
-            let script = bundle == "com.apple.Terminal" ? """
-                on run arguments
-                tell application id "com.apple.Terminal"
-                repeat with w in windows
-                repeat with t in tabs of w
-                if tty of t is item 1 of arguments then
-                set selected of t to true
-                set index of w to 1
-                end if
-                end repeat
-                end repeat
-                activate
-                end tell
-                end run
-                """ : """
-                on run arguments
-                tell application id "com.googlecode.iterm2"
-                repeat with w in windows
-                repeat with t in tabs of w
-                repeat with s in sessions of t
-                if tty of s is item 1 of arguments then
-                select w
-                select t
-                select s
-                end if
-                end repeat
-                end repeat
-                end repeat
-                activate
-                end tell
-                end run
-                """
-            _ = await SystemPrompt.allowing { await Command.run("/usr/bin/osascript", ["-e", script, tty]) }
+            _ = await TerminalTab.show(bundle, tty)
             app?.activate()
-        case .other: app?.activate()
+        case .thread, .other: app?.activate()
         }
     }
 }

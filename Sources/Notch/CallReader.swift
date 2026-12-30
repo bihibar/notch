@@ -30,6 +30,39 @@ enum CallHelper {
         return words?.count == recordings.count ? words : nil
     }
 
+    /// Started along with a dictation, and ready by the time it's over.
+    final class Dictation: @unchecked Sendable {
+        private let process = Process(), input = Pipe(), output = Pipe()
+
+        init?() {
+            guard isReady, let program else { return nil }
+            process.executableURL = URL(fileURLWithPath: program)
+            process.arguments = ["dictate", models.path]
+            process.standardInput = input
+            process.standardOutput = output
+            process.standardError = FileHandle.nullDevice
+            guard (try? process.run()) != nil else { return nil }
+        }
+
+        /// Nil if it takes too long.
+        func text(of recording: URL, terms: [String], language: String, timeout: Double) async -> String? {
+            struct Request: Encodable { var words: [String]; var language: String; var recording: String }
+            guard process.isRunning, let line = try? JSONEncoder().encode(Request(words: terms, language: language, recording: recording.path)) else { return nil }
+            return await withCheckedContinuation { done in
+                DispatchQueue.global(qos: .userInitiated).async { [self] in
+                    let limit = DispatchWorkItem { self.stop() }
+                    DispatchQueue.global().asyncAfter(deadline: .now() + timeout, execute: limit)
+                    try? input.fileHandleForWriting.write(contentsOf: line + [0x0A])
+                    let data = (try? output.fileHandleForReading.readToEnd()) ?? Data()
+                    limit.cancel()
+                    done.resume(returning: (try? JSONDecoder().decode([CallHearing.Word].self, from: data))?.map(\.text).joined(separator: " "))
+                }
+            }
+        }
+
+        func stop() { if process.isRunning { process.terminate() } }
+    }
+
     static func voices(in recording: URL, timeout: Double) async -> [CallHearing.Turn]? { await run("voices", [recording], input: Data(), timeout: timeout) }
 
     private static func run<Reply: Decodable>(_ request: String, _ recordings: [URL], input: Data, timeout: Double) async -> Reply? {
@@ -43,7 +76,7 @@ enum CallHelper {
 @available(macOS 26.0, *)
 enum CallReader {
     /// Parakeet's languages.
-    private static let languages: Set = ["bg", "cs", "da", "de", "el", "en", "es", "et", "fi", "fr", "hr", "hu", "it", "lt", "lv", "mt", "nl", "pl", "pt", "ro", "ru", "sk", "sl", "sv", "uk"]
+    static let languages: Set = ["bg", "cs", "da", "de", "el", "en", "es", "et", "fi", "fr", "hr", "hu", "it", "lt", "lv", "mt", "nl", "pl", "pt", "ro", "ru", "sk", "sl", "sv", "uk"]
 
     /// Apple's recognizer, seconds after the call: the user's words, then the others'.
     static func quickWords(mine: URL, theirs: URL, locale: Locale) async -> [[CallHearing.Word]] {
@@ -74,10 +107,10 @@ enum CallReader {
         }
     }
 
-    /// Claude writes them, unless the transcript has to stay on this Mac or Claude can't be reached.
+    /// The connected AI writes them, unless the transcript has to stay on this Mac or it can't be reached.
     static func notes(_ lines: [CallTranscript.Line], staysHere: Bool, directory: URL) async -> String? {
         if !staysHere {
-            let claude = CallNotes(isSmall: false) { await ClaudeProcess.ask($0, about: $1, directory: directory) }
+            let claude = CallNotes(isSmall: false) { await AI.ask($0, about: $1, directory: directory) }
             if let notes = await claude.write(from: lines) { return notes }
         }
         guard SystemLanguageModel.default.isAvailable else { return nil }
@@ -86,7 +119,7 @@ enum CallReader {
 
     static func corrected(_ lines: [CallTranscript.Line], terms: [String], ordinary: Set<String>, staysHere: Bool, directory: URL) async -> [CallTranscript.Line] {
         let ask: CallNotes.Ask = { instructions, text in
-            if !staysHere, let reply = await ClaudeProcess.ask(instructions, about: text, directory: directory) { return reply }
+            if !staysHere, let reply = await AI.ask(instructions, about: text, directory: directory) { return reply }
             return SystemLanguageModel.default.isAvailable ? await small(instructions, text) : nil
         }
         return await CallNotes(isSmall: false, ask: ask).corrected(lines, terms: terms, ordinary: ordinary)

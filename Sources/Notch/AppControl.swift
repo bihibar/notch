@@ -230,8 +230,24 @@ final class AppControl {
         }
         Self.wake(app)
         let pid = app.processIdentifier
+        var hasPicked = false
         /// The message field, once the right chat is showing.
         func field() async -> AXUIElement? {
+            if case .thread(_, let title) = host {
+                let items = await Task.detached { Self.read(pid, limit: 1.5, linesLimit: 4000).items }.value
+                // Its name in the list, pressed once. It's open when the name is there a second time, over the chat.
+                let same = items.filter { $0.label.contains(title) }
+                if !hasPicked, let row = same.first(where: { $0.role != "AXTextArea" }) {
+                    hasPicked = true
+                    AXUIElementPerformAction(row.element, kAXPressAction as CFString)
+                    return nil
+                }
+                let shown = Self.window(of: AXUIElementCreateApplication(pid)).flatMap { Self.text($0, kAXTitleAttribute) } ?? ""
+                let lines = await Task.detached { Self.read(pid, limit: 1.5, linesLimit: 4000).lines.filter { $0.contains(title) }.count }.value
+                guard hasPicked, shown.contains(title) || lines > 1 else { return nil }
+                let fields = items.filter { $0.role == "AXTextArea" }
+                return fields.count == 1 ? fields[0].element : nil
+            }
             if case .claude(_, let title) = host {
                 let shown = Self.window(of: AXUIElementCreateApplication(pid)).flatMap { Self.text($0, kAXTitleAttribute) } ?? ""
                 guard shown.contains(title) else { return nil }

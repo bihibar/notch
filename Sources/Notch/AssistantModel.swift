@@ -55,8 +55,7 @@ final class AssistantModel {
 
     private let listener = Listener()
     private let speaker = Speaker()
-    @ObservationIgnored private var process: ClaudeProcess?
-    @ObservationIgnored private var location: (executable: String, path: String)?
+    @ObservationIgnored private var process: AssistantProcess?
     @ObservationIgnored private var isSpeaking = false
     /// Claude is answering, so the next finished event belongs to it.
     @ObservationIgnored private var isAnswering = false
@@ -134,7 +133,7 @@ final class AssistantModel {
         isOpen = true
         problem = nil
         if permission?.isGranted == true { permission = nil }
-        // Start Claude now, so it's ready by the time the question is.
+        // Start it now, so it's ready by the time the question is.
         Task { try? await prepare() }
     }
 
@@ -178,7 +177,7 @@ final class AssistantModel {
         phase = .ready
         problem = nil
         endConversation()
-        Task { try? await prepare() }
+        if isOpen { Task { try? await prepare() } }
     }
 
     // MARK: On a call
@@ -481,25 +480,31 @@ final class AssistantModel {
     }
 
     private func prepare() async throws {
-        if location == nil { location = await ClaudeProcess.locate() }
-        guard let location else { throw ToolError("Notch needs Claude Code to answer questions. Install it, then try again.") }
         guard process == nil else { return }
-        var started: ClaudeProcess?
-        let new = try ClaudeProcess(executable: location.executable, path: location.path, socket: socket(), memory: memory(), directory: directory,
-            onEvent: { [weak self] event in
-                MainActor.assumeIsolated { if let self, self.process === started { self.handle(event) } }
-            }, onExit: { [weak self] in
-                MainActor.assumeIsolated {
-                    guard let self, self.process === started else { return }
-                    self.process = nil
-                    if case .busy = self.phase {
-                        self.fail("Claude Code stopped. Run claude in Terminal to check that it's signed in.")
-                    }
-                }
-            })
+        let ai = AI.chosen
+        guard let place = await Programs.find(ai.program) else { throw ToolError("Connect Claude or ChatGPT in Settings to ask questions.") }
+        guard process == nil else { return }
+        var started: AssistantProcess?
+        let onEvent: (Assistant.Event) -> Void = { [weak self] event in
+            MainActor.assumeIsolated { if let self, self.process === started { self.handle(event) } }
+        }
+        let onExit = { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self, self.process === started else { return }
+                self.process = nil
+                if case .busy = self.phase { self.fail("\(ai.name) stopped answering. Check in Settings that you're signed in.") }
+            }
+        }
+        let new: AssistantProcess = switch ai {
+        case .claude: try ClaudeProcess(executable: place.executable, path: place.path, socket: socket(), memory: memory(), directory: directory, onEvent: onEvent, onExit: onExit)
+        case .chatGPT: try CodexProcess(executable: place.executable, path: place.path, socket: socket(), memory: memory(), directory: directory, onEvent: onEvent, onExit: onExit)
+        }
         started = new
         process = new
     }
+
+    /// Another one answers from here on.
+    func changedAI() { startOver() }
 
     private func handle(_ event: Assistant.Event) {
         if case .finished = event {

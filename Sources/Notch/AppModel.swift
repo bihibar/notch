@@ -23,6 +23,8 @@ final class AppModel {
     let assistant = AssistantModel()
     let calls = CallsModel()
     let media = MediaModel()
+    let dictation = Dictation()
+    let ai = AIConnection()
     @ObservationIgnored private var callChanges: AnyCancellable?
     /// Something that keeps the panel open began or ended.
     @ObservationIgnored var onPinned: () -> Void = {}
@@ -48,6 +50,7 @@ final class AppModel {
     private let installer = HookInstaller(executable: Bundle.main.executablePath ?? CommandLine.arguments[0])
     private let sampler = UsageSampler()
     private let conductorStore = ConductorStore()
+    private let otherAgents = OtherAgents()
     private let sessionQueue = DispatchQueue(label: "sessions", qos: .userInitiated)
     @ObservationIgnored private var isReloading = false
     @ObservationIgnored private var reloadsAgain = false
@@ -64,6 +67,7 @@ final class AppModel {
     /// running timer.
     /// Something playing shares the place of the agents.
     enum BarItem: Equatable {
+        case dictation(Dictation.Phase)
         /// `since` is nil until it's being transcribed.
         case call(since: Date?)
         /// It should be transcribed, but something is in the way.
@@ -85,8 +89,10 @@ final class AppModel {
     /// Kept, and changed only when it's really different: the notch is on screen all day, and agents report something every second.
     private func updateBar() {
         let active = activeSessions, new: BarItem?
+        // The user is talking to it right now.
+        if dictation.phase != .off { new = .dictation(dictation.phase) }
         // A call comes first even when an agent needs the user: the microphone is on, and that should never be hidden.
-        if case .transcribing(_, let since) = calls.phase { new = .call(since: since) }
+        else if case .transcribing(_, let since) = calls.phase { new = .call(since: since) }
         else if calls.hasFailed { new = .callProblem }
         else if active.first?.state != .needsYou, case .detected = calls.phase { new = .call(since: nil) }
         else if active.first?.state != .needsYou, case .writing = calls.phase { new = .callNotes(calls.step) }
@@ -100,8 +106,9 @@ final class AppModel {
         case .agents(_, _, let besideMusic): width = besideMusic ? 46 : 36
         case .media: width = 36
         // A mark, and waves on the other side. A call needs the room for itself.
-        case .call, .callProblem: width = 34
-        case .callNotes, .callReady: width = 62
+        case .call, .callProblem: width = 46
+        case .dictation(.copied), .callNotes, .callReady: width = 62
+        case .dictation: width = 46
         case .timer(let timer): width = timer.end.timeIntervalSinceNow >= 3600 ? 72 : 56
         }
         guard new != bar || width != wingWidth else { return }
@@ -116,8 +123,8 @@ final class AppModel {
     /// The past call that's being read.
     var note: CallsModel.Note?
 
-    /// The computer's numbers are on the front page only, folded away.
-    var showsUsage: Bool { page == .home && !assistant.isOpen }
+    /// The computer's numbers are with the settings.
+    var showsUsage: Bool { page == .settings && !assistant.isOpen }
     /// The front page is unfolded. Closing the panel folds it again.
     var showsMore = false
 
@@ -188,6 +195,8 @@ final class AppModel {
             async let quickHost = host.value(within: .milliseconds(150)), quickMessage = message.value(within: .milliseconds(150))
             let new = Chat(session: session, host: await quickHost ?? nil, message: await quickMessage ?? nil)
             guard opening == session.id, isExpanded, visits == visit, page == .home else { return }
+            // Nothing to read or to write here, so straight to where there is.
+            if new.message == nil, let host = new.host, !host.takesMessages { await host.show(); return }
             chat = new
             page = .chat
             guard new.host == nil else { return }
@@ -279,6 +288,14 @@ final class AppModel {
         callChanges = calls.objectWillChange.receive(on: DispatchQueue.main).sink { [weak self] _ in self?.callChanged() }
         media.onChange = { [weak self] in self?.updateBar(); self?.onMedia() }
         media.start()
+        dictation.words = assistant.words
+        dictation.canStart = { [weak self] in self?.assistant.isHearing == false }
+        dictation.onMicrophone = { [weak self] isOn in if isOn { self?.media.hold() } else { self?.media.release() } }
+        dictation.onChange = { [weak self] in self?.updateBar() }
+        dictation.start()
+        ai.onChange = { [weak self] in self?.assistant.changedAI() }
+        // Once everything else is up.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in Task { await self?.ai.look() } }
         restoreTimers()
         sampleUsage()
         refreshConductor()
@@ -403,14 +420,16 @@ final class AppModel {
             guard let alarm = timer.alarm else { return "Timer \(timer.label): \(timer.remaining(at: now)) left" }
             return "Alarm \(timer.label): \(Alarm.describe(timer.end, now: now))\(alarm.repeats.map { ", \($0)" } ?? "")"
         }
-        lines += allSessions.map { "Claude Code in \($0.name): \($0.state.rawValue), \($0.detail), for \(Format.elapsed(now.timeIntervalSince($0.since)))" }
-        if allSessions.isEmpty { lines.append("No Claude Code sessions running") }
+        lines += allSessions.map { "\($0.name), \($0.label): \($0.stateName), \($0.detail), for \(Format.elapsed(now.timeIntervalSince($0.since)))" }
+        if allSessions.isEmpty { lines.append("No agents running") }
         return lines.joined(separator: "\n")
     }
 
     func read(_ note: CallsModel.Note) {
         self.note = note
         page = .calls
+        // Read, so it's no longer news.
+        calls.dismiss(note)
     }
 
     private var wasTranscribing = false
@@ -443,6 +462,8 @@ final class AppModel {
                 } }
             }
             refreshConductor()
+            // Signed in meanwhile, or installed.
+            if ai.isMissing { Task { await ai.look() } }
             // Rates need a recent reading to compare with, so take one now and show the next.
             samplerQueue.async { [sampler] in _ = sampler.sample() }
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
@@ -462,6 +483,7 @@ final class AppModel {
         chat = nil
         note = nil
         showsMore = false
+        dictation.forgetProblem()
     }
 
     func setConnectsClaude(_ connects: Bool) {
@@ -501,10 +523,11 @@ final class AppModel {
     }
 
     private func refresh() {
-        // New sessions are announced by the folder watcher.
+        // Claude Code's sessions are announced by the folder watcher. The others have to be looked for.
         ticks += 1
-        if !sessions.isEmpty, !isExpanded || ticks % 5 == 0 { reloadSessions() }
+        if !isExpanded || ticks % 3 == 0 { reloadSessions() }
         if isExpanded, showsUsage, ticks % 2 == 0 { sampleUsage() }
+        if isExpanded, page == .home, ticks % 2 == 0 { media.lookAtTabs() }
         if isExpanded, page == .chat, let chat, ticks % 2 == 0 { readChat(chat.session.id) }
         // Costs one file check unless Conductor wrote something.
         if !isExpanded || ticks % 3 == 0 { refreshConductor() }
@@ -530,8 +553,8 @@ final class AppModel {
     private func reloadSessions() {
         guard !isReloading else { reloadsAgain = true; return }
         isReloading = true
-        sessionQueue.async { [store] in
-            let new = store.load(isAlive: AgentProcess.isAlive).map { session in
+        sessionQueue.async { [store, otherAgents] in
+            let new = otherAgents.complete(store.load(isAlive: AgentProcess.isAlive)).map { session in
                 var session = session
                 // Says only that something was written.
                 session.updatedAt = session.since

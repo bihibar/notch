@@ -1,39 +1,37 @@
 import NotchCore
 import SwiftUI
 
-/// The song or video in one line: its cover, who it's by, and the two buttons that matter.
+/// Something that's playing: its name, who and where it's from, and the two buttons that matter.
 struct MediaRow: View {
+    let row: MediaModel.Row
     let media: MediaModel
 
     var body: some View {
-        if media.isShown, let track = media.track {
-            HStack(spacing: 10) {
-                Button { media.openApp() } label: {
-                    HStack(spacing: 10) {
-                        MediaArt(image: media.art, side: 38, radius: 8)
-                        VStack(alignment: .leading, spacing: 1) {
-                            Text(track.name).font(.headline)
-                            if let performer = track.performer, !performer.isEmpty { Text(performer).font(.subheadline).foregroundStyle(.secondary) }
-                        }
-                        .lineLimit(1)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                    .contentShape(Rectangle())
+        HStack(spacing: 0) {
+            Button { media.open(row) } label: {
+                ListRow(title: row.title, detail: row.detail) {
+                    if row.art == nil, let path = row.app.flatMap({ NSWorkspace.shared.urlForApplication(withBundleIdentifier: $0)?.path }) {
+                        Image(nsImage: AppIcon.image(path)).resizable().interpolation(.high).accessibilityHidden(true)
+                    } else { MediaArt(image: row.art, side: 26, radius: 6) }
+                } trailing: {
+                    // macOS lets only one of several be controlled, so the others say how they are and lead to where they play.
+                    if row.player == nil { if row.isPlaying { SoundBars().frame(width: 14).accessibilityLabel("Playing") } else { Text("Paused").font(.callout).foregroundStyle(.secondary) } }
                 }
-                .buttonStyle(.plain)
-                .help("Show the app that's playing")
-                button(track.isPlaying ? "Pause" : "Play", track.isPlaying ? "pause.fill" : "play.fill", .toggle)
-                button("Next", "forward.fill", .next)
             }
-            // The symbols have room around them to press, and still end where everything else does.
-            .padding(.trailing, -8)
-            .modifier(PanelSection())
+            .buttonStyle(ListButton())
+            .help("Show where it's playing")
+            if let player = row.player {
+                button(row.isPlaying ? "Pause" : "Play", row.isPlaying ? "pause.fill" : "play.fill") { media.send(.toggle, to: player) }
+                button("Next", "forward.fill") { media.send(.next, to: player) }
+            }
         }
+        // The last symbol is right above the microphone.
+        .padding(.trailing, row.player == nil ? 0 : PanelColumns.symbol - 16)
     }
 
-    private func button(_ title: String, _ symbol: String, _ command: MediaModel.Command) -> some View {
-        Button { media.send(command) } label: {
-            Image(systemName: symbol).font(.system(size: 18)).frame(width: 38, height: 38).contentShape(Rectangle())
+    private func button(_ title: String, _ symbol: String, _ action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol).font(.system(size: 15)).frame(width: 32, height: 32).contentShape(Rectangle())
         }
         .buttonStyle(MediaButton())
         .accessibilityLabel(title)

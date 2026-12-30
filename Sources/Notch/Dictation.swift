@@ -8,15 +8,29 @@ import NotchCore
 /// The sound never leaves the Mac, and its file is gone as soon as it has been read.
 @MainActor @Observable
 final class Dictation {
-    enum Phase: Equatable { case off, listening, writing, copied, failed }
+    enum Phase: Equatable { case off, listening, writing, failed }
+
+    /// Words that didn't go in anywhere, or why there are none. Shown until they're taken care of.
+    struct Notice: Equatable {
+        var text: String
+        var reason: String
+        var hasWords: Bool
+    }
 
     private(set) var phase = Phase.off { didSet { if phase != oldValue { onChange() } } }
-    private(set) var problem: String?
+    /// What was said last, so it's never lost.
+    private(set) var last = ""
+    private(set) var notice: Notice?
+    /// The notice has the panel to itself.
+    private(set) var isShowing = false
+    /// And keeps it open, even with the pointer elsewhere.
+    private(set) var isPinned = false { didSet { if isPinned != oldValue { onPinned() } } }
     let voice = CallVoice()
     var isOn = UserDefaults.standard.object(forKey: "dictates") as? Bool ?? true {
         didSet { UserDefaults.standard.set(isOn, forKey: "dictates"); watch() }
     }
     @ObservationIgnored var onChange: () -> Void = {}
+    @ObservationIgnored var onPinned: () -> Void = {}
     /// The microphone goes on or off.
     @ObservationIgnored var onMicrophone: (Bool) -> Void = { _ in }
     @ObservationIgnored var canStart: () -> Bool = { true }
@@ -100,7 +114,8 @@ final class Dictation {
 
     private func begin() {
         guard #available(macOS 26.0, *), session == nil else { return }
-        problem = nil
+        close()
+        notice = nil
         switch AVCaptureDevice.authorizationStatus(for: .audio) {
         case .authorized: break
         case .notDetermined:
@@ -111,6 +126,7 @@ final class Dictation {
         }
         run += 1
         let new = DictationSession(voice: voice, words: words())
+        TextInsertion.prepare()
         onMicrophone(true)
         do { try new.start() } catch { onMicrophone(false); fail("The microphone isn't available right now."); return }
         listen(new)
@@ -141,11 +157,16 @@ final class Dictation {
         Task {
             let text = await session.finish { [weak self] in self?.onMicrophone(false) }
             guard current == run else { return }
-            guard let text, !text.isEmpty else { phase = .off; return }
-            if IsSecureEventInputEnabled() { fail("Notch doesn't type into password fields."); return }
-            switch await TextInsertion.insert(text) {
-            case .typed: phase = .off
-            case .copied: phase = .copied; settle(current)
+            switch text {
+            case .nothing: phase = .off
+            case .unclear: fail("I didn't catch that. Try again a little closer.")
+            case .words(let text):
+                last = text
+                if IsSecureEventInputEnabled() { phase = .off; show(Notice(text: text, reason: "I don't type into password fields", hasWords: true)); return }
+                let isIn = await TextInsertion.insert(text)
+                guard current == run else { return }
+                phase = .off
+                if !isIn { show(Notice(text: text, reason: "No text field was selected", hasWords: true)) }
             }
         }
     }
@@ -164,32 +185,73 @@ final class Dictation {
 
     private func fail(_ reason: String) {
         key.reset(unlessDown: true)
-        problem = reason
         phase = .failed
+        show(Notice(text: reason, reason: "", hasWords: false))
         settle(run)
+    }
+
+    // MARK: Words that are kept
+
+    private func show(_ new: Notice) {
+        notice = new
+        isShowing = true
+        isPinned = true
+        let current = run
+        // Whoever points at it can take longer.
+        DispatchQueue.main.asyncAfter(deadline: .now() + (new.hasWords ? 12 : 4)) { [weak self] in
+            if let self, current == run, notice == new { isPinned = false }
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 900) { [weak self] in
+            if let self, current == run, notice == new, !isShowing { notice = nil }
+        }
+    }
+
+    /// Done with it.
+    func close() {
+        if isShowing || isPinned { isPinned = false }
+        notice = nil
+    }
+
+    func copy() {
+        let text = notice?.hasWords == true ? notice?.text ?? last : last
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
+    }
+
+    /// Out of sight. Words nobody took yet wait on the front page.
+    func didClose() {
+        isShowing = false
+        if notice?.hasWords == false { notice = nil }
     }
 
     /// Long enough to be seen.
     private func settle(_ current: Int) {
         DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { [weak self] in
-            guard let self, current == run, phase == .copied || phase == .failed else { return }
+            guard let self, current == run, phase == .failed else { return }
             phase = .off
         }
     }
-
-    func forgetProblem() { problem = nil }
 }
 
 /// One dictation, from the microphone to its words.
 private final class DictationSession: @unchecked Sendable {
+    enum Result { case nothing, unclear, words(String) }
+    /// What the better recognizer made of everything up to a pause.
+    private struct Guess { var text: Task<String?, Never>, length: Double }
+
     private let engine = AVAudioEngine()
     private let queue = DispatchQueue(label: "dictation", qos: .userInitiated)
-    private let file = FileManager.default.temporaryDirectory.appendingPathComponent("notch-\(UUID().uuidString).wav")
+    private let folder = FileManager.default.temporaryDirectory.appendingPathComponent("notch-\(UUID().uuidString)", isDirectory: true)
     private let voice: CallVoice, words: [String]
     private let format = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 16000, channels: 1, interleaved: false)!
     private let better: CallHelper.Dictation?
     // Only on the queue.
-    private var recording: AVAudioFile?
+    private var samples = Data()
+    private var loudness = SpeechLevel()
+    /// In seconds of sound: how much of it was speech, and when that was last.
+    private var spoken = 0.0, lastSpoken = 0.0
+    private var guess: Guess?
+    private var files = 0
     private var converter: Converter
     private var add: ((AVAudioPCMBuffer) -> Void)?, end: (() -> Void)?
     private var early: [AVAudioPCMBuffer] = []
@@ -235,9 +297,17 @@ private final class DictationSession: @unchecked Sendable {
     func hear(_ buffer: AVAudioPCMBuffer) {
         queue.async { [self] in
             guard !isOver, let sound = converter.convert(buffer) else { return }
-            if recording == nil { recording = try? AVAudioFile(forWriting: file, settings: [AVFormatIDKey: kAudioFormatLinearPCM, AVSampleRateKey: 16000, AVNumberOfChannelsKey: 1, AVLinearPCMBitDepthKey: 16]) }
-            try? recording?.write(from: sound)
-            length += Double(sound.frameLength) / 16000
+            let count = Int(sound.frameLength), values = UnsafeBufferPointer(start: sound.floatChannelData![0], count: count), seconds = Double(count) / 16000
+            values.map { Int16(max(-1, min(1, $0)) * 32767) }.withUnsafeBytes { samples.append(contentsOf: $0) }
+            length += seconds
+            let power = (values.reduce(0) { $0 + $1 * $1 } / Float(max(1, count))).squareRoot()
+            if loudness.add(power: power, seconds: seconds) > 0 {
+                spoken += seconds
+                lastSpoken = length
+            } else if length - lastSpoken > 0.22, spoken > 0.2, (guess?.length ?? 0) < lastSpoken, length < 90, better?.isLoaded == true {
+                // A pause could be the end. Having it read by then is what makes it feel instant.
+                read()
+            }
             voice.add(sound, isUser: true)
             if Listener.level(sound) > 0.35 { lastSound = Date() }
             if let add { add(sound) } else { early.append(sound) }
@@ -262,6 +332,19 @@ private final class DictationSession: @unchecked Sendable {
         }
     }
 
+    /// On the queue: has everything so far turned into words.
+    private func read() {
+        guard let better else { return }
+        files += 1
+        let file = folder.appendingPathComponent("\(files).wav"), language = language, words = words, limit = 3 + length / 12
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        guard (try? WaveFile.data(samples).write(to: file)) != nil else { return }
+        guess = Guess(text: Task.detached(priority: .userInitiated) {
+            defer { try? FileManager.default.removeItem(at: file) }
+            return await better.text(of: file, terms: words, language: language, timeout: limit)
+        }, length: length)
+    }
+
     private func stop() {
         if let observer { NotificationCenter.default.removeObserver(observer) }
         observer = nil
@@ -269,7 +352,6 @@ private final class DictationSession: @unchecked Sendable {
         engine.stop()
         queue.sync {
             isOver = true
-            recording = nil
             end?()
             add = nil
             end = nil
@@ -278,55 +360,83 @@ private final class DictationSession: @unchecked Sendable {
     }
 
     @MainActor
-    func finish(_ microphoneIsOff: @escaping () -> Void) async -> String? {
+    func finish(_ microphoneIsOff: @escaping () -> Void) async -> Result {
         // The last syllable is still on its way from the microphone.
-        try? await Task.sleep(for: .milliseconds(120))
+        try? await Task.sleep(for: .milliseconds(80))
         stop()
         microphoneIsOff()
-        defer { try? FileManager.default.removeItem(at: file); better?.stop() }
-        let (language, length) = queue.sync { (language, length) }
-        guard length > 0.25 else { quick?.cancel(); return nil }
-        let quickText = await quick?.value
-        // Nobody spoke, and the other one would make something up.
-        if let quickText, quickText.allSatisfy(\.isWhitespace) { return nil }
-        // A word or two are there at once this way, and the other one has only just started.
-        if length < 1.5, let quickText { return DictatedText.clean(quickText) }
-        // In small steps: Xcode 26 can't make sense of this as one condition.
-        var best = quickText ?? ""
-        if #available(macOS 26.0, *), CallReader.languages.contains(language), let better {
-            let text = await better.text(of: file, terms: words, language: language, timeout: 4 + length / 10) ?? ""
-            if !text.isEmpty { best = text }
+        defer { better?.stop(); try? FileManager.default.removeItem(at: folder) }
+        let (language, length, spoken) = queue.sync { (self.language, self.length, self.spoken) }
+        guard length > 0.25 else { quick?.cancel(); return .nothing }
+        // Nobody spoke, and the better one would make something up.
+        if spoken < 0.15 {
+            let text = DictatedText.clean(await quick?.value ?? "")
+            return text.isEmpty ? .nothing : .words(text)
         }
-        return best.isEmpty ? nil : DictatedText.clean(best)
+        var knows = false
+        if #available(macOS 26.0, *) { knows = CallReader.languages.contains(language) }
+        // A word or two are there sooner from Apple's, while the better one is still starting.
+        if knows, better?.isLoaded == true || length > 3 {
+            let guess: Guess? = queue.sync {
+                if (self.guess?.length ?? 0) < lastSpoken { read() }
+                return self.guess
+            }
+            if let text = await guess?.text.value.map(DictatedText.clean), !text.isEmpty { return .words(text) }
+        }
+        var text = DictatedText.clean(await quick?.value ?? "")
+        if text.isEmpty, knows, let guess: Guess = queue.sync(execute: { if self.guess == nil { read() }; return self.guess }) { text = DictatedText.clean(await guess.text.value ?? "") }
+        return text.isEmpty ? .unclear : .words(text)
     }
 
     func cancel() {
         stop()
         quick?.cancel()
         better?.stop()
-        try? FileManager.default.removeItem(at: file)
+        try? FileManager.default.removeItem(at: folder)
     }
 }
 
-/// Puts text where the cursor is.
+/// Puts text where the cursor is, and says whether it got there.
 @MainActor
 enum TextInsertion {
-    enum Result { case typed, copied }
-
-    static func insert(_ text: String) async -> Result {
-        let field = focused(), board = NSPasteboard.general
-        if field.map(isOther) == true {
-            board.clearContents()
-            board.setString(text, forType: .string)
-            return .copied
+    /// Hands the text over when an app comes for it. If none does, it went nowhere.
+    private final class Offer: NSObject, NSPasteboardItemDataProvider {
+        let text: String
+        private(set) var isTaken = false
+        init(_ text: String) { self.text = text }
+        func pasteboard(_ pasteboard: NSPasteboard?, item: NSPasteboardItem, provideDataForType type: NSPasteboard.PasteboardType) {
+            isTaken = true
+            item.setString(text, forType: .string)
         }
+    }
+
+    private enum Place { case field, nowhere, unknown }
+
+    /// Browsers and apps made like them only say what's selected once they're asked to. That takes them a moment.
+    static func prepare() {
+        guard let app = NSWorkspace.shared.frontmostApplication else { return }
+        AXUIElementSetAttributeValue(AXUIElementCreateApplication(app.processIdentifier), "AXManualAccessibility" as CFString, kCFBooleanTrue)
+        // Describing itself all the time is work for an app.
+        prepared += 1
+        let current = prepared
+        DispatchQueue.main.asyncAfter(deadline: .now() + 90) {
+            if current == prepared { AXUIElementSetAttributeValue(AXUIElementCreateApplication(app.processIdentifier), "AXManualAccessibility" as CFString, kCFBooleanFalse) }
+        }
+    }
+
+    private static var prepared = 0
+
+    static func insert(_ text: String) async -> Bool {
+        let field = focused(), place = field.map(kind) ?? .unknown
+        if case .nowhere = place { return false }
+        let board = NSPasteboard.general
         let old = (board.pasteboardItems ?? []).map { item in
             let copy = NSPasteboardItem()
             for type in item.types { if let data = item.data(forType: type) { copy.setData(data, forType: type) } }
             return copy
         }
-        let item = NSPasteboardItem()
-        item.setString(DictatedText.joined(text, after: field.flatMap(before)), forType: .string)
+        let offer = Offer(DictatedText.joined(text, after: field.flatMap(before))), item = NSPasteboardItem()
+        item.setDataProvider(offer, forTypes: [.string])
         // Clipboard managers leave these alone.
         item.setString("", forType: NSPasteboard.PasteboardType("org.nspasteboard.TransientType"))
         board.clearContents()
@@ -337,13 +447,18 @@ enum TextInsertion {
             event?.flags = .maskCommand
             event?.post(tap: .cghidEventTap)
         }
-        // Apps read it when they get to it. Then the clipboard is as it was, unless something else was copied meanwhile.
-        try? await Task.sleep(for: .milliseconds(500))
+        // A busy app gets to it later. Taking the text back too soon would paste what was copied before.
+        let start = Date()
+        while !offer.isTaken, Date().timeIntervalSince(start) < 1.5 { try? await Task.sleep(for: .milliseconds(20)) }
+        if offer.isTaken { try? await Task.sleep(for: .milliseconds(200)) }
+        // The clipboard is as it was, unless something else was copied meanwhile.
         if board.changeCount == count {
             board.clearContents()
             if !old.isEmpty { board.writeObjects(old) }
         }
-        return .typed
+        // A page may take it without having anywhere to put it.
+        if case .field = place { return offer.isTaken }
+        return field == nil && offer.isTaken
     }
 
     private static func focused() -> AXUIElement? {
@@ -354,13 +469,13 @@ enum TextInsertion {
         return (value as! AXUIElement)
     }
 
-    /// Certainly nothing to type into. Many apps don't say, and then it's worth a try.
-    private static func isOther(_ element: AXUIElement) -> Bool {
+    private static func kind(_ element: AXUIElement) -> Place {
         var role: CFTypeRef?, canSet = DarwinBoolean(false)
         AXUIElementCopyAttributeValue(element, kAXRoleAttribute as CFString, &role)
-        guard let role = role as? String, [kAXButtonRole, kAXListRole, kAXOutlineRole, kAXTableRole, kAXRowRole, kAXCellRole, kAXImageRole, kAXWindowRole, kAXCheckBoxRole, kAXMenuItemRole, "AXCollection"].contains(role) else { return false }
         AXUIElementIsAttributeSettable(element, kAXSelectedTextAttribute as CFString, &canSet)
-        return !canSet.boolValue
+        guard let role = role as? String else { return .unknown }
+        if canSet.boolValue || [kAXTextFieldRole, kAXTextAreaRole, kAXComboBoxRole].contains(role) { return .field }
+        return [kAXButtonRole, kAXListRole, kAXOutlineRole, kAXTableRole, kAXRowRole, kAXCellRole, kAXImageRole, kAXCheckBoxRole, kAXMenuItemRole, "AXCollection", "AXLink"].contains(role) ? .nowhere : .unknown
     }
 
     /// The character in front of the cursor.

@@ -34,16 +34,18 @@ struct AskView: View {
 
     private var isBusy: Bool { if case .busy = assistant.phase { return true } else { return false } }
 
+    /// Only the newest answer can still be on its way, or have something to pick.
+    private func view(of message: AssistantModel.Message) -> some View {
+        let isLast = message.id == assistant.messages.last?.id
+        let pick: ((String) -> Void)? = isLast && !isBusy ? { assistant.pick($0) } : nil
+        return MessageView(message: message, isWhole: !isLast || !isBusy, pick: pick)
+    }
+
     private var conversation: some View {
         FittedHeight(limit: 300) { ScrollView {
             VStack(alignment: .leading, spacing: 14) {
-                ForEach(assistant.messages) { MessageView(message: $0) }
-                if case .busy(let status) = assistant.phase, assistant.confirmation == nil {
-                    HStack(spacing: 8) {
-                        WorkingDots(opacity: 0.6).accessibilityHidden(true)
-                        Text(status).font(.callout).foregroundStyle(.secondary)
-                    }
-                }
+                ForEach(assistant.messages) { view(of: $0) }
+                if let status = assistant.status { StatusLine(text: status).padding(.leading, PanelSection.padding) }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 }
@@ -61,44 +63,72 @@ struct AskView: View {
     }
 }
 
-/// Talking, without a transcript to read: who's speaking, the latest words, and a way to hang up.
-/// What's being said, above the light from `VoiceGlow`, which the panel draws behind this.
+/// What's happening, with light passing through it.
+private struct StatusLine: View {
+    let text: String
+    var body: some View {
+        // The words are drawn once, so other words are another view.
+        ShimmerText(text, font: .systemFont(ofSize: 13, weight: .medium)).id(text)
+    }
+}
+
+/// Talking. Whoever has the floor has the panel: the user's words while they speak, then the answer with their question above it.
+/// The light behind this is `VoiceGlow`, drawn by the panel.
 private struct VoiceView: View {
     let assistant: AssistantModel
+    /// On the smallest screen everything else still fits around it.
+    private static let room = min(460, (NSScreen.screens.map(\.frame.height).min() ?? 900) - 240)
+    static let mine = Color(red: 0.56, green: 0.74, blue: 1)
 
-    private var status: String {
-        if assistant.confirmation != nil { return "Yes or no?" }
-        if assistant.isTalking { return "Talking" }
-        if case .busy(let status) = assistant.phase { return status }
-        return assistant.phase == .listening ? "Listening" : "One moment"
-    }
-
-    /// On a call both sides, otherwise only what the user is saying.
-    private var words: String {
-        let words = assistant.isInCall ? assistant.caption : assistant.draft
-        return words.isEmpty ? "Go ahead, I'm listening." : words
-    }
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    private var spoken: String { assistant.isInCall ? assistant.spoken : assistant.draft }
 
     var body: some View {
-        VStack(spacing: 10) {
-            Text(status)
-                .font(.callout).foregroundStyle(.secondary).lineLimit(1)
-            LiveText(text: words, limit: assistant.isReply ? 9 : 3)
-                .font(.title3.weight(.medium))
-                .shadow(color: .black.opacity(0.35), radius: 6)
-                .padding(.vertical, 16)
+        VStack(spacing: 18) {
+            if !spoken.isEmpty {
+                words(spoken).foregroundStyle(Self.mine)
+            } else if assistant.asked.isEmpty, assistant.drawing.pieces.isEmpty {
+                words(assistant.isStartingUp ? "One moment" : "Go ahead, I'm listening.")
+            } else {
+                if !assistant.asked.isEmpty {
+                    Text(assistant.asked).font(.callout).foregroundStyle(Self.mine).lineLimit(2).truncationMode(.head).multilineTextAlignment(.center)
+                        .padding(.horizontal, PanelColumns.inset)
+                }
+                // Goes away once everything is there, and the answer moves up into its place.
+                if let status = assistant.status { StatusLine(text: status).transition(.opacity) }
+                if !assistant.drawing.pieces.isEmpty {
+                    FittedHeight(limit: Self.room) {
+                        ScrollView { DrawingView(drawing: assistant.drawing, pick: assistant.pick) }.scrollBounceBehavior(.basedOnSize).scrollIndicators(.never).scrollClipDisabled()
+                    }
+                }
+            }
             if let confirmation = assistant.confirmation { ConfirmationCard(confirmation: confirmation, answer: assistant.resolve) }
             else if let permission = assistant.permission { PermissionCard(permission: permission, open: assistant.openSettings) }
-            // Room for the light.
-            Color.clear.frame(height: 32)
         }
+        .padding(.top, 18).padding(.bottom, 14)
+        // Words alone are in the middle. A question stays where it is while its answer grows below it.
+        .frame(maxWidth: .infinity, minHeight: 124, alignment: spoken.isEmpty && !assistant.asked.isEmpty ? .top : .center)
+        .animation(reduceMotion ? nil : .smooth(duration: 0.4), value: assistant.status == nil)
         .accessibilityElement(children: .contain)
         .accessibilityAction(.escape) { assistant.showChat() }
+    }
+
+    private func words(_ text: String) -> some View {
+        LiveText(text: text, limit: 4).font(.title3.weight(.medium)).shadow(color: .black.opacity(0.35), radius: 6)
     }
 }
 
 private struct MessageView: View {
     let message: AssistantModel.Message
+    let isWhole: Bool
+    let pick: ((String) -> Void)?
+    /// When it came on screen, such as after talking.
+    @State private var wasWhole: Bool
+
+    init(message: AssistantModel.Message, isWhole: Bool, pick: ((String) -> Void)?) {
+        (self.message, self.isWhole, self.pick) = (message, isWhole, pick)
+        _wasWhole = State(initialValue: isWhole)
+    }
 
     var body: some View {
         if message.isUser {
@@ -118,13 +148,7 @@ private struct MessageView: View {
             .padding(.leading, 48)
             .frame(maxWidth: .infinity, alignment: .trailing)
         } else {
-            Text(message.text)
-                .font(.body)
-                .lineSpacing(2)
-                .textSelection(.enabled)
-                .fixedSize(horizontal: false, vertical: true)
-                .padding(.leading, PanelSection.padding)
-                .padding(.trailing, 24)
+            DrawingView(drawing: Drawing(message.text, isComplete: isWhole), mayCenter: false, isOld: wasWhole, pick: pick)
         }
     }
 }

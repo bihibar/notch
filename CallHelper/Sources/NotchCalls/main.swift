@@ -4,7 +4,7 @@ import Foundation
 
 // NotchCalls prepare <models>             downloads what's missing
 // NotchCalls words <models> <recording>…  reads {"words": [names to expect], "language": "en"}, prints the words in each recording
-// NotchCalls dictate <models>             gets ready, then waits for {"words", "language", "recording"} on one line
+// NotchCalls dictate <models>             gets ready, says [], then answers every line of {"words", "language", "recording"} with one of its own
 // NotchCalls voices <models> <recording>  prints who spoke when
 
 struct Request: Codable { var words: [String] = []; var language: String?; var recording: String? }
@@ -70,9 +70,17 @@ do {
         // The first time takes a second longer than any after it, so that one is spent on silence.
         var state = TdtDecoderState.make(decoderLayers: await manager.decoderLayerCount)
         _ = try? await manager.transcribe([Float](repeating: 0, count: 16000), decoderState: &state)
-        guard let line = readLine(), let request = try? JSONDecoder().decode(Request.self, from: Data(line.utf8)), let recording = request.recording else { exit(0) }
-        await manager.setCustomVocabulary(request.words.map { CustomVocabularyTerm(text: $0) })
-        try reply(try await words(in: URL(fileURLWithPath: recording), manager, language: request.language))
+        func answer(_ words: [Word]) throws { FileHandle.standardOutput.write(try JSONEncoder().encode(words) + [0x0A]) }
+        // An empty answer means it's ready.
+        try answer([])
+        var known: [String]?
+        while let line = readLine(), let request = try? JSONDecoder().decode(Request.self, from: Data(line.utf8)), let recording = request.recording {
+            if request.words != known {
+                await manager.setCustomVocabulary(request.words.map { CustomVocabularyTerm(text: $0) })
+                known = request.words
+            }
+            try answer((try? await words(in: URL(fileURLWithPath: recording), manager, language: request.language)) ?? [])
+        }
     case "voices":
         guard let recording = recordings.first else { fail("A recording is needed.") }
         try reply(try await voiceManager().process(recording).segments.map {

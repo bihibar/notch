@@ -307,9 +307,9 @@ final class PanelShell: NSView {
         var shift = middle - width / 2
         switch (model.bar, side) {
         // More than one thing, or something wider: it starts where the icons do.
-        case (.agents(_, _, besideMusic: true), .left): shift = 18.5
+        case (.agents, .left): shift = 18.5
         case (.media, .left): shift = 20
-        case (.timer, .right), (.callNotes, .right), (.callReady, .right), (.dictation(.copied), .right): shift = 17
+        case (.timer, .right), (.callNotes, .right), (.callReady, .right): shift = 17
         default: break
         }
         return side == .left ? outline.left + shift * progress : outline.right - width - shift * progress
@@ -344,8 +344,11 @@ final class PanelShell: NSView {
             if #available(macOS 26.0, *) { (glass as? TunedGlassView)?.settle() }
         }
         // The glass is a stack of layers that only fit together when all of them move alike.
-        let spring = Spring(duration: Self.resizing, bounce: 0), count = Int(Self.resizing * 1.6 * Edges.rate)
-        let progress = (0...count).map { $0 == count ? 1 : spring.value(target: 1.0, initialVelocity: 0, time: Double($0) / Edges.rate) }
+        // And exactly like the shape, which may already be on its way: content can arrive piece by piece.
+        let steps = edges.steps(), now = steps[0], count = steps.count - 1
+        guard count > 0 else { return }
+        let far = abs(size.height - now.height) > 0.5 ? (size.height - now.height, \Outline.height) : (size.right - now.right, \Outline.right)
+        let progress = steps.map { far.0 == 0 ? 1 : ($0[keyPath: far.1] - now[keyPath: far.1]) / far.0 }
         for (index, layer) in layers.enumerated() where layer.superlayer != nil {
             let from = old[index], to = layer.bounds, at = places[index], place = layer.position
             func add(_ key: String, _ values: [Any]) {
@@ -364,10 +367,10 @@ final class PanelShell: NSView {
 
     private static func all(_ layer: CALayer) -> [CALayer] { [layer] + (layer.sublayers ?? []).flatMap(all) }
 
-    /// Black like the notch as it leaves and arrives there. Clear enough otherwise for the glass to bend what's behind it, but darker
-    /// while listening, where light only shows against the dark.
+    /// Black like the notch as it leaves and arrives there. Clear enough otherwise for the glass to bend what's behind it, and clearest
+    /// while talking, where there's little to read and the light is seen through it.
     private func colors(isSolid: Bool) -> [CGColor] {
-        let (middle, end): (CGFloat, CGFloat) = isSolid ? (1, 1) : isHearing ? (0.92, 0.8) : model.isReading ? (0.86, 0.72) : (0.8, 0.62)
+        let (middle, end): (CGFloat, CGFloat) = isSolid ? (1, 1) : isHearing ? (0.66, 0.4) : model.isReading ? (0.86, 0.72) : (0.8, 0.62)
         let alphas: [CGFloat] = [1, 1, middle, end]
         return alphas.map { CGColor(gray: 0, alpha: $0) }
     }

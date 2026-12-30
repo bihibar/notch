@@ -142,6 +142,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 if assistant.isInCall { self.releaseKeyboard() } else { self.panel.makeKey() }
             }
         }
+        // Selecting an area is also a click outside the panel, and has the same effect once it's over.
+        screenshots.onEnd = { [weak self] in
+            guard let self else { return }
+            model.stopLingering()
+            if case .busy = assistant.phase { return }
+            if assistant.isOpen, !assistant.isInCall, assistant.draft.isEmpty, assistant.attachments.isEmpty, !panelArea.contains(NSEvent.mouseLocation) { assistant.close() }
+        }
         SystemPrompt.panel = panel
         assistant.onBack = { [weak self] in self?.model.linger() }
         assistant.collapse = { [weak self] in self?.collapse() }

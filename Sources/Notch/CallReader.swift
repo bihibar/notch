@@ -30,18 +30,53 @@ enum CallHelper {
         return words?.count == recordings.count ? words : nil
     }
 
-    /// Started along with a dictation, and ready by the time it's over.
+    /// Started along with a dictation, and asked more than once while it goes on.
     final class Dictation: @unchecked Sendable {
         private let process = Process(), input = Pipe(), output = Pipe()
+        private let lock = NSLock()
+        private var received = Data()
+        private var ready = false
+        /// In the order they were asked. Nil once nobody waits for it any more.
+        private var waiting: [CheckedContinuation<String?, Never>?] = []
+        private var asked = 0, answered = 0
 
         init?() {
-            guard isReady, let program else { return nil }
+            guard CallHelper.isReady, let program else { return nil }
             process.executableURL = URL(fileURLWithPath: program)
             process.arguments = ["dictate", models.path]
             process.standardInput = input
             process.standardOutput = output
             process.standardError = FileHandle.nullDevice
             guard (try? process.run()) != nil else { return nil }
+            output.fileHandleForReading.readabilityHandler = { [weak self] handle in
+                let data = handle.availableData
+                guard let self, !data.isEmpty else { handle.readabilityHandler = nil; self?.giveUp(); return }
+                receive(data)
+            }
+        }
+
+        /// Its model is loaded.
+        var isLoaded: Bool { lock.withLock { ready } }
+
+        private func receive(_ data: Data) {
+            var done: [(CheckedContinuation<String?, Never>, String?)] = []
+            lock.withLock {
+                received += data
+                while let end = received.firstIndex(of: 0x0A) {
+                    let line = Data(received[received.startIndex..<end])
+                    received = Data(received[received.index(after: end)...])
+                    guard ready else { ready = true; continue }
+                    answered += 1
+                    guard !waiting.isEmpty, let next = waiting.removeFirst() else { continue }
+                    done.append((next, (try? JSONDecoder().decode([CallHearing.Word].self, from: line))?.map(\.text).joined(separator: " ")))
+                }
+            }
+            done.forEach { $0.0.resume(returning: $0.1) }
+        }
+
+        private func giveUp() {
+            let all = lock.withLock { defer { waiting = [] }; return waiting }
+            all.forEach { $0?.resume(returning: nil) }
         }
 
         /// Nil if it takes too long.
@@ -49,14 +84,19 @@ enum CallHelper {
             struct Request: Encodable { var words: [String]; var language: String; var recording: String }
             guard process.isRunning, let line = try? JSONEncoder().encode(Request(words: terms, language: language, recording: recording.path)) else { return nil }
             return await withCheckedContinuation { done in
-                DispatchQueue.global(qos: .userInitiated).async { [self] in
-                    let limit = DispatchWorkItem { self.stop() }
-                    DispatchQueue.global().asyncAfter(deadline: .now() + timeout, execute: limit)
-                    try? input.fileHandleForWriting.write(contentsOf: line + [0x0A])
-                    let data = (try? output.fileHandleForReading.readToEnd()) ?? Data()
-                    limit.cancel()
-                    done.resume(returning: (try? JSONDecoder().decode([CallHearing.Word].self, from: data))?.map(\.text).joined(separator: " "))
+                let number = lock.withLock { waiting.append(done); asked += 1; return asked }
+                DispatchQueue.global().asyncAfter(deadline: .now() + timeout) { [weak self] in
+                    guard let self else { return }
+                    let late: CheckedContinuation<String?, Never>? = self.lock.withLock {
+                        let place = number - self.answered - 1
+                        guard self.waiting.indices.contains(place) else { return nil }
+                        defer { self.waiting[place] = nil }
+                        return self.waiting[place]
+                    }
+                    late?.resume(returning: nil)
                 }
+                // Gone in the meantime.
+                guard (try? input.fileHandleForWriting.write(contentsOf: line + [0x0A])) != nil else { giveUp(); return }
             }
         }
 

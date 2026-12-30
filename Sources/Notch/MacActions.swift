@@ -287,7 +287,7 @@ final class MacActions {
         let title = app.localizedName ?? "The app"
         guard app.bundleIdentifier != "com.apple.finder" else { throw ToolError("Finder can't be closed.") }
         // Its agents would stop halfway.
-        let busy = model.allSessions.filter { $0.state == .working && $0.place?.path == app.bundleURL?.path && app.bundleURL != nil }.count
+        let busy = model.everySession.filter { $0.state == .working && $0.place?.path == app.bundleURL?.path && app.bundleURL != nil }.count
         if busy > 0 { try await confirm("Close \(title)? \(busy == 1 ? "An agent is" : "\(busy) agents are") still working in it.", "Close") }
         app.terminate()
         for _ in 0..<20 where !app.isTerminated { try? await Task.sleep(for: .milliseconds(100)) }

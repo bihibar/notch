@@ -90,8 +90,12 @@ struct AgentRow: View {
             if let path = session.place?.path { Image(nsImage: AppIcon.image(path)).resizable().interpolation(.high).accessibilityHidden(true) } else { RowSymbol(name: "terminal") }
         } trailing: {
             HStack(spacing: 6) {
-                Text(session.stateName).font(.callout).foregroundStyle(session.state == .needsYou ? AnyShapeStyle(.orange) : AnyShapeStyle(.secondary))
-                if session.state != .idle { StateIcon(state: session.state).frame(width: 14).accessibilityHidden(true) }
+                if session.state == .working {
+                    ShimmerText(session.stateName, font: .preferredFont(forTextStyle: .callout))
+                } else {
+                    Text(session.stateName).font(.callout).foregroundStyle(session.state == .needsYou ? AnyShapeStyle(.orange) : AnyShapeStyle(.secondary))
+                    if session.state != .idle { StateIcon(state: session.state).frame(width: 14).accessibilityHidden(true) }
+                }
             }
         }
         .accessibilityElement(children: .combine)
@@ -124,7 +128,17 @@ struct HomeView: View {
                     Button("Connect") { model.page = .settings }.prominentGlassButton().modifier(RowButtons())
                 }
             }
-            if let error = model.dictation.problem ?? model.connectError { Problem(text: error) }
+            if let error = model.connectError { Problem(text: error) }
+            // Still there after the notice has gone.
+            if let notice = model.dictation.notice, notice.hasWords {
+                ListRow(title: notice.text, detail: "Dictated") { RowSymbol(name: "text.quote") } trailing: {
+                    HStack(spacing: 8) {
+                        CopyButton { model.dictation.copy() }
+                        CircleButton("Close", symbol: "xmark", size: 24) { model.dictation.close() }
+                    }
+                    .modifier(RowButtons())
+                }
+            }
             agents
             ForEach(model.media.rows) { MediaRow(row: $0, media: model.media) }
             ForEach(model.timers.prefix(3)) { TimerRow(timer: $0, cancel: model.cancel) }
@@ -153,11 +167,68 @@ struct HomeView: View {
     private var footer: some View {
         HStack(spacing: 18) {
             LinkButton("Calls") { model.page = .calls }
-            if !model.conductor.workspaces.isEmpty { LinkButton("Conductor") { model.page = .conductor } }
+            if let app = model.appButton { LinkButton(app.name) { model.open(app) } }
             Spacer()
             LinkButton("Settings") { model.page = .settings }
         }
         .padding(.horizontal, PanelColumns.inset)
+    }
+}
+
+/// Words that had nowhere to go, with a way to take them along.
+struct DictationNotice: View {
+    let notice: Dictation.Notice
+    let dictation: Dictation
+
+    var body: some View {
+        VStack(spacing: 12) {
+            if !notice.reason.isEmpty { Text(notice.reason).font(.callout).foregroundStyle(.secondary) }
+            Text(notice.text).font(.body.weight(.medium)).lineSpacing(2).lineLimit(5).multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
+            if notice.hasWords {
+                HStack(spacing: 8) {
+                    WideButton("Close") { dictation.close() }
+                    WideButton("Copy", done: "Copied", isMain: true) {
+                        dictation.copy()
+                        // Seen, and then out of the way.
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.9) { dictation.close() }
+                    }
+                }
+                .padding(.top, 4)
+            }
+        }
+        .padding(.top, 14)
+        .padding(.horizontal, PanelColumns.button)
+        .frame(maxWidth: .infinity)
+    }
+}
+
+/// Half the panel wide. Says so once it's done.
+struct WideButton: View {
+    let title: String
+    let done: String?
+    let isMain: Bool
+    let action: () -> Void
+    @State private var isDone = false
+
+    init(_ title: String, done: String? = nil, isMain: Bool = false, action: @escaping () -> Void) {
+        (self.title, self.done, self.isMain, self.action) = (title, done, isMain, action)
+    }
+
+    var body: some View {
+        Button {
+            isDone = done != nil
+            action()
+        } label: {
+            Text(isDone ? done ?? title : title).font(.body.weight(.semibold)).lineLimit(1).frame(maxWidth: .infinity).frame(height: 34)
+                .foregroundStyle(isMain ? .black : .white).background(.white.opacity(isMain ? 0.94 : 0.14), in: Capsule()).contentShape(Capsule())
+        }
+        .buttonStyle(PressedButton())
+    }
+}
+
+struct PressedButton: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label.scaleEffect(configuration.isPressed ? 0.97 : 1).animation(.easeOut(duration: 0.12), value: configuration.isPressed)
     }
 }
 
@@ -190,6 +261,30 @@ struct ListButton: ButtonStyle {
                 .contentShape(Rectangle())
                 .onHover { isHovered = $0 }
         }
+    }
+}
+
+/// An app with agents: whether they're shown, and whether it has the button on the front page.
+private struct AppChoiceRow: View {
+    let app: AgentPlace
+    let model: AppModel
+
+    var body: some View {
+        let isPinned = model.appButton?.name == app.name
+        HStack(spacing: 10) {
+            if let path = app.path { Image(nsImage: AppIcon.image(path)).resizable().interpolation(.high).frame(width: 20, height: 20).accessibilityHidden(true) }
+            Text(app.name).lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
+            Button { model.pin(app) } label: {
+                Image(systemName: isPinned ? "pin.fill" : "pin").font(.system(size: 12, weight: .medium)).foregroundStyle(isPinned ? .primary : .tertiary)
+                    .frame(width: 24, height: 24).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help(isPinned ? "Remove its button from the front page" : "Give it the button on the front page")
+            .accessibilityLabel("Pin \(app.name)")
+            .accessibilityAddTraits(isPinned ? .isSelected : [])
+            Toggle(app.name, isOn: Binding(get: { !model.apps.hidden.contains(app.name) }, set: { model.show(app, $0) })).labelsHidden().toggleStyle(.switch)
+        }
+        .frame(minHeight: 24)
     }
 }
 
@@ -379,7 +474,7 @@ struct ConductorPage: View {
                         }
                     }
                 }
-                .modifier(PanelSection(vertical: 8))
+                .modifier(PanelSection(vertical: PanelSection.padding - 1))
             }
             .scrollIndicators(.never)
             .scrollBounceBehavior(.basedOnSize) }
@@ -448,11 +543,9 @@ struct ChatPage: View {
             }
             // What it said last is what there is to answer. While it works on something else, that's old news.
             if session.state == .working {
-                HStack(spacing: 8) {
-                    StateIcon(state: .working)
-                    Text(session.detail).foregroundStyle(.secondary).lineLimit(1)
-                }
-                .padding(.horizontal, PanelSection.padding)
+                // In one line, however long it is.
+                ShimmerText(session.detail.count > 48 ? session.detail.prefix(47) + "…" : session.detail, font: .systemFont(ofSize: 13)).id(session.detail)
+                    .padding(.horizontal, PanelSection.padding)
             } else if let message = chat.message {
                 FittedHeight(limit: 190) { ScrollView {
                     Text(Self.styled(message)).font(.body).lineSpacing(2).textSelection(.enabled)
@@ -537,6 +630,19 @@ struct SettingsPage: View {
                     try? await Task.sleep(for: .seconds(model.ai.states.values.contains { $0 != .connected } ? 3 : 30))
                 }
             }
+            if !model.appList.isEmpty {
+                VStack(alignment: .leading, spacing: 6) {
+                    group("Apps") {
+                        ForEach(model.appList, id: \.name) { app in
+                            if app.name != model.appList.first?.name { Divider() }
+                            AppChoiceRow(app: app, model: model)
+                        }
+                    }
+                    Text("Switch off an app to hide its agents. The pinned one has a button on the front page.")
+                        .font(.subheadline).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true).padding(.horizontal, PanelSection.padding)
+                }
+                .task(id: isShown) { if isShown { model.lookForApps() } }
+            }
             if Dictation.isAvailable {
                 group("Dictation") {
                     Toggle(isOn: Binding(get: { model.dictation.isOn }, set: { model.dictation.isOn = $0 })) {
@@ -547,6 +653,10 @@ struct SettingsPage: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                     }
                     .toggleStyle(.switch)
+                    if !model.dictation.last.isEmpty {
+                        Divider()
+                        action("Last dictation", model.dictation.last) { CopyButton { model.dictation.copy() } }
+                    }
                     if model.dictation.isOn, !Permission.accessibility.isGranted {
                         Divider()
                         action("Allow it to type", "Turn on Notch under Accessibility.") { Button("Open") { Permission.accessibility.openSettings() } }
@@ -675,6 +785,8 @@ struct PageHeader<Actions: View>: View {
             Spacer(minLength: 8)
             actions()
         }
+        // Round buttons are centered over the symbols below them.
+        .padding(.horizontal, PanelColumns.button)
         .frame(minHeight: 28)
     }
 }

@@ -22,7 +22,7 @@ final class GlowView: NSView {
     private let level: VoiceLevel
     private var voice: AnyCancellable?
     private var link: CADisplayLink?
-    private let light = CALayer(), line = CAGradientLayer(), path = CAShapeLayer()
+    private let light = CALayer(), line = CAGradientLayer(), path = CAShapeLayer(), ends = CAGradientLayer()
     private var pixels = [UInt8](repeating: 0, count: columns * rows * 4)
     /// How far each spot is from the panel's edge, with its rounded corners. Changes only with the size.
     private var edge = [Float](repeating: 0, count: columns * rows)
@@ -41,6 +41,11 @@ final class GlowView: NSView {
         path.fillColor = nil
         path.strokeColor = .white
         path.lineWidth = 2
+        // Up the sides it fades out.
+        ends.colors = [CGColor(gray: 0, alpha: 1), CGColor(gray: 0, alpha: 1), CGColor(gray: 0, alpha: 0)]
+        ends.startPoint = CGPoint(x: 0.5, y: 0)
+        ends.endPoint = CGPoint(x: 0.5, y: 1)
+        path.mask = ends
         line.mask = path
         layer?.addSublayer(light)
         layer?.addSublayer(line)
@@ -58,6 +63,8 @@ final class GlowView: NSView {
         light.frame = bounds
         line.frame = bounds
         path.frame = bounds
+        ends.frame = bounds
+        ends.locations = [0, NSNumber(value: 20 / max(1, bounds.height)), NSNumber(value: 84 / max(1, bounds.height))]
         path.contentsScale = window?.backingScaleFactor ?? 2
         measure()
         draw()
@@ -142,7 +149,8 @@ final class GlowView: NSView {
                 let index = row * columns + column
                 let near = exp(-edge[index] / 7) * min(1, body * 1.5)
                 let top = min(1, Float(row) / 16)
-                let alpha = min(1, body * 1.08 + near * 0.4) * top
+                // The glass still shows through where it's brightest.
+                let alpha = min(1, body * 0.72 + near * 0.4) * top
                 let shade = (tint + (Color(repeating: 1) - tint) * near * 0.5) * alpha * 255
                 // A little noise, or the long fades would show as bands.
                 let noise = Float((column &* 73 &+ row &* 151) & 63) / 64

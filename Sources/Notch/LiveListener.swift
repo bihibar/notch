@@ -15,12 +15,42 @@ final class LiveListener {
     private final class Feed: @unchecked Sendable {
         private let lock = NSLock()
         private var stream: SpeechStream?
-        func add(_ buffer: AVAudioPCMBuffer) { lock.withLock { stream?.add(buffer) } }
+        private var voice: NearVoice
+        /// The last moment before the user's voice was recognized, for the start of their first word.
+        private var recent: [AVAudioPCMBuffer] = []
+
+        init(_ voice: NearVoice) {
+            self.voice = voice
+            self.voice.begin()
+        }
+
+        var known: NearVoice { lock.withLock { voice } }
+
+        /// Only what the user says goes on to the recognizer. While nobody does, it has nothing to do.
+        func add(_ buffer: AVAudioPCMBuffer) -> NearVoice.Sound {
+            lock.withLock {
+                let length = Int(buffer.frameLength), seconds = Double(length) / buffer.format.sampleRate
+                var sum: Float = 0
+                if let samples = buffer.floatChannelData?[0] { for i in 0..<length { sum += samples[i] * samples[i] } }
+                let sound = voice.add(power: (sum / Float(max(1, length))).squareRoot(), seconds: seconds)
+                if sound == .nothing {
+                    recent.append(buffer)
+                    if recent.count > max(1, Int(0.35 / max(0.001, seconds))) { recent.removeFirst() }
+                } else {
+                    recent.forEach { stream?.add($0) }
+                    recent = []
+                    stream?.add(buffer)
+                }
+                return sound
+            }
+        }
         func swap(_ new: SpeechStream?) -> SpeechStream? { lock.withLock { defer { stream = new }; return stream } }
     }
 
     private let engine = AVAudioEngine()
-    private let feed = Feed()
+    /// How loud the user is stays known from one conversation to the next.
+    private static var voice = NearVoice()
+    private let feed = Feed(LiveListener.voice)
     private var locale: Locale?
     private var observer: NSObjectProtocol?
     private var timer: Timer?
@@ -30,7 +60,6 @@ final class LiveListener {
     private var changing = ""
     /// Pieces whose last words haven't arrived.
     private var unfinished = 0
-    private var quiet = 1.0
     private var lastSound = Date.distantPast
     private var soundSinceSwap = 0.0
 
@@ -66,6 +95,7 @@ final class LiveListener {
         feed.swap(nil)?.cancel()
         engine.inputNode.removeTap(onBus: 0)
         engine.stop()
+        Self.voice = feed.known
     }
 
     /// Forgets what was heard so far, such as the reply coming out of the speakers.
@@ -79,13 +109,14 @@ final class LiveListener {
     private func startEngine() throws {
         let microphone = engine.inputNode, format = microphone.outputFormat(forBus: 0)
         guard format.channelCount > 0, format.sampleRate > 0 else { throw Listener.Failure.unavailable }
-        microphone.installTap(onBus: 0, bufferSize: 1024, format: format) { [feed, weak self] buffer, _ in
-            feed.add(buffer)
-            let level = Listener.level(buffer), length = Double(buffer.frameLength) / buffer.format.sampleRate
-            DispatchQueue.main.async { MainActor.assumeIsolated { self?.received(level: level, length: length) } }
-        }
+        microphone.installTap(onBus: 0, bufferSize: 1024, format: format) { [weak self] buffer, _ in self?.hear(buffer) }
         engine.prepare()
         do { try engine.start() } catch { throw Listener.Failure.unavailable }
+    }
+
+    nonisolated func hear(_ buffer: AVAudioPCMBuffer) {
+        let sound = feed.add(buffer), level = sound == .nothing ? 0 : Listener.level(buffer), length = Double(buffer.frameLength) / buffer.format.sampleRate
+        DispatchQueue.main.async { MainActor.assumeIsolated { self.received(sound, level: level, length: length) } }
     }
 
     private func reset() {
@@ -115,10 +146,9 @@ final class LiveListener {
         }
     }
 
-    private func received(level: Double, length: Double) {
+    private func received(_ sound: NearVoice.Sound, level: Double, length: Double) {
         guard locale != nil else { return }
-        quiet = min(level, quiet + 0.002)
-        if level > quiet + 0.22 {
+        if sound == .speaking {
             lastSound = Date()
             soundSinceSwap += length
         }

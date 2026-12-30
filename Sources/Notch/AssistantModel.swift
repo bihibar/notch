@@ -70,21 +70,35 @@ final class AssistantModel {
     }
     /// The microphone is about to be on.
     private var isStarting = false { didSet { if isStarting != oldValue { onVoice() } } }
+    var isStartingUp: Bool { isStarting || isInCall && live == nil && problem == nil && phase == .ready }
     /// The user is talking, or about to, so their words have the panel to themselves.
     var isHearing: Bool { isInCall || isStarting || phase == .listening }
 
     /// Talking back and forth, like a phone call. Lasts until the user ends it.
     private(set) var isInCall = false { didSet { if isInCall != oldValue { onCall(isInCall); onVoice() } } }
     @ObservationIgnored private var escape: HotKey?
-    /// The latest thing said on the call, by either side.
-    private(set) var caption = ""
-    /// The caption is an answer, to be read in full.
-    private(set) var isReply = false
+    /// What the user is saying, once it's sure that they are.
+    private(set) var spoken = ""
+    /// What they said last.
+    private(set) var asked = ""
+    /// The answer to it. It stays until they say something else.
+    private(set) var drawing = Drawing("")
+    @ObservationIgnored private var reply = "" { didSet { drawing = Drawing(reply, isComplete: isWhole) } }
+    @ObservationIgnored private var isWhole = true
+    /// What it's drawing. Stays from one piece to the next, so the line that says so doesn't flicker.
+    private var making: String?
+    /// What it's doing, in words, until all of the answer is there.
+    var status: String? {
+        guard case .busy(let status) = phase, confirmation == nil else { return nil }
+        return making ?? (messages.last?.isUser == false ? nil : status)
+    }
+    /// The question and answer before, in case the last words weren't meant for it.
+    @ObservationIgnored private var before = (asked: "", reply: "")
     /// Something was started that the microphone would hear, such as music.
     @ObservationIgnored private var endsAfterReply = false
     private(set) var isTalking = false { didSet { if isTalking != oldValue { onVoice() } } }
     let voiceLevel = VoiceLevel()
-    @ObservationIgnored private var live: AnyObject?
+    private var live: AnyObject?
     @ObservationIgnored private var queued = ""
     @ObservationIgnored private var lastHeard = ""
     @ObservationIgnored private var echo = ""
@@ -209,8 +223,9 @@ final class AssistantModel {
             // Not from inside the shortcut's own handler, which this removes.
             DispatchQueue.main.async { self?.showChat() }
         }
-        caption = ""
-        isReply = false
+        spoken = ""
+        asked = ""
+        show("")
         endsAfterReply = false
         queued = ""
         lastHeard = ""
@@ -256,11 +271,21 @@ final class AssistantModel {
         if phase == .listening { phase = .ready }
     }
 
+    private func show(_ reply: String, isWhole: Bool = true) {
+        self.isWhole = isWhole
+        self.reply = reply
+    }
+
+    /// A choice in an answer was clicked. The same as saying it.
+    func pick(_ choice: String) {
+        if isInCall { said(choice) } else { draft = choice; send() }
+    }
+
     /// Says something that isn't from Claude.
     private func say(_ text: String) {
         hasReplied = true
-        caption = text
-        isReply = true
+        spoken = ""
+        show(text)
         guard readsAloud else { return }
         isTalking = true
         speaker.add(text + "\n")
@@ -280,7 +305,7 @@ final class AssistantModel {
         lastHeard = text
         guard speaker.isSpeaking else {
             lastActivity = Date()
-            if !text.isEmpty { caption = text; isReply = false }
+            if LiveTalk.isMeant(text, isOver: false, after: reply) { spoken = text }
             return
         }
         let new = LiveTalk.removingEcho(text, of: speaker.said)
@@ -288,8 +313,7 @@ final class AssistantModel {
         isTalking = false
         echo = speaker.said
         speaker.stop()
-        caption = new
-        isReply = false
+        spoken = new
     }
 
     private func said(_ heard: String) {
@@ -298,11 +322,13 @@ final class AssistantModel {
         echo = ""
         guard isInCall, !text.isEmpty else { return }
         lastActivity = Date()
+        defer { spoken = "" }
         if confirmation != nil {
             // Anything but a clear yes leaves the question standing.
             if let answer = LiveTalk.answer(text) { speaker.stop(); isTalking = false; resolve(answer) }
             return
         }
+        guard LiveTalk.isMeant(text, isOver: true, after: reply) else { return }
         if LiveTalk.isGoodbye(text) { goBack(); return }
         if LiveTalk.isStop(text) {
             turn += 1
@@ -311,10 +337,11 @@ final class AssistantModel {
             isTalking = false
             interrupt()
             phase = .listening
-            caption = "Stopped."
+            asked = ""
+            show("Stopped.")
             return
         }
-        if case .busy = phase { queued += (queued.isEmpty ? "" : " ") + text; return }
+        if case .busy = phase { queued += (queued.isEmpty ? "" : " ") + text; asked = queued; return }
         speaker.stop()
         draft = text
         phase = .ready
@@ -425,11 +452,17 @@ final class AssistantModel {
         guard !text.isEmpty || !attachments.isEmpty else { return }
         if case .busy = phase { return }
         hasReplied = false
+        making = nil
         if text.isEmpty { text = "What's in this?" }
         stopVoice()
         turn += 1
         let current = turn, images = attachments.map(\.jpeg)
         isSpeaking = spoken && readsAloud
+        if isInCall {
+            before = (asked, reply)
+            asked = text
+            show("")
+        }
         messages = messages.suffix(38) + [Message(isUser: true, text: text, pictures: attachments)]
         draft = ""
         attachments = []
@@ -530,10 +563,12 @@ final class AssistantModel {
         case .tool(let name):
             if name == "WebSearch" { hasOutsideText = true }
             phase = .busy(Assistant.status(forTool: name))
+            making = Assistant.status(forTool: name)
             // On a call, silence while something is being done sounds like a dropped line.
             if isInCall, readsAloud, !hasReplied { say("On it.") }
         case .finished(let error):
             if let error { fail(error); return }
+            if isInCall { finishAnswer() }
             phase = .ready
             if isSpeaking { speaker.finish() }
             sendQueued()
@@ -550,14 +585,22 @@ final class AssistantModel {
             speaker.add(text)
             if isInCall, !text.allSatisfy(\.isWhitespace) {
                 hasReplied = true
-                isReply = true
-                caption = messages.last?.text.components(separatedBy: "\n").last { !$0.isEmpty } ?? ""
                 isTalking = true
             }
-        } else if isInCall, let answer = messages.last, !answer.isUser {
-            caption = answer.text
-            isReply = true
         }
+        guard let answer = messages.last, !answer.isUser else { return }
+        if isInCall { show(answer.text, isWhole: !isAnswering) }
+        if isAnswering, let next = (isInCall ? drawing : Drawing(answer.text, isComplete: false)).next, next != making { making = next }
+    }
+
+    private func finishAnswer() {
+        guard let answer = messages.last, !answer.isUser else { return }
+        guard Assistant.isForSomeoneElse(answer.text) else { show(answer.text); return }
+        // Nothing happened, as far as anyone can see.
+        messages.removeLast()
+        if messages.last?.isUser == true { messages.removeLast() }
+        asked = before.asked
+        show(before.reply)
     }
 
     private func fail(_ message: String) {

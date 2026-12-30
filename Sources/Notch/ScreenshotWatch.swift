@@ -7,6 +7,8 @@ final class ScreenshotWatch {
     /// Covers that were there before, such as a dimming app's.
     private var usual: Set<Int> = []
     private var keysPressed = Date.distantPast
+    /// It has been taken, or called off.
+    var onEnd: () -> Void = {}
 
     private let queue = DispatchQueue(label: "screenshots", qos: .userInteractive)
 
@@ -36,8 +38,22 @@ final class ScreenshotWatch {
             let found = Self.covers(sizes)
             DispatchQueue.main.async { MainActor.assumeIsolated {
                 self.isLooking = false
-                self.isCovered = !found.subtracting(self.usual).isEmpty
+                let was = self.isCovered
+                self.isCovered = Self.catchesClicks(found.subtracting(self.usual))
+                if was, !self.isCovered { self.onEnd() }
             } }
+        }
+    }
+
+    /// macOS leaves its window over the whole screen for as long as the picture is in the corner. Clicks go through it by then,
+    /// and while an area is being selected they don't.
+    private static func catchesClicks(_ covers: Set<Int>) -> Bool {
+        guard !covers.isEmpty else { return false }
+        return NSScreen.screens.contains { screen in
+            [0.2, 0.5, 0.8].contains { x in
+                let point = NSPoint(x: screen.frame.minX + screen.frame.width * x, y: screen.frame.minY + screen.frame.height * 0.35)
+                return covers.contains(NSWindow.windowNumber(at: point, belowWindowWithWindowNumber: 0))
+            }
         }
     }
 
@@ -57,6 +73,8 @@ final class ScreenshotWatch {
                   let bounds = window[kCGWindowBounds as String] as? NSDictionary, let frame = CGRect(dictionaryRepresentation: bounds),
                   sizes.contains(where: { frame.width >= $0.width && frame.height >= $0.height - 40 }) else { return nil }
             // Mission Control, the Notification Center and such.
+            // Many tools start the one that comes with macOS, which isn't an app.
+            if window[kCGWindowOwnerName as String] as? String == "screencapture" { return id }
             let bundle = NSRunningApplication(processIdentifier: pid_t(pid))?.bundleIdentifier
             guard let bundle, !["com.apple.dock", "com.apple.notificationcenterui", "com.apple.WindowManager", "com.apple.controlcenter"].contains(bundle) else { return nil }
             return id

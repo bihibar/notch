@@ -94,3 +94,13 @@ public enum DictatedText {
         return " " + text
     }
 }
+
+/// Sound as a file: one channel of 16-bit samples, 16,000 a second.
+public enum WaveFile {
+    public static func data(_ samples: Data) -> Data {
+        func number<T: FixedWidthInteger>(_ value: T) -> Data { withUnsafeBytes(of: value.littleEndian) { Data($0) } }
+        var file = Data("RIFF".utf8) + number(UInt32(36 + samples.count)) + Data("WAVEfmt ".utf8)
+        file += number(UInt32(16)) + number(UInt16(1)) + number(UInt16(1)) + number(UInt32(16000)) + number(UInt32(32000)) + number(UInt16(2)) + number(UInt16(16))
+        return file + Data("data".utf8) + number(UInt32(samples.count)) + samples
+    }
+}

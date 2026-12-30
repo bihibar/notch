@@ -14,7 +14,7 @@ public struct AgentPlace: Codable, Equatable, Hashable, Sendable {
         self.isAgentApp = isAgentApp
     }
 
-    static let agentApps: Set<String> = ["com.anthropic.claudefordesktop", "com.conductor.app", "com.t3tools.t3code", "com.openai.codex", "com.openai.chat", "ai.opencode.desktop"]
+    public static let agentApps: Set<String> = ["com.anthropic.claudefordesktop", "com.conductor.app", "com.t3tools.t3code", "com.openai.codex", "com.openai.chat", "ai.opencode.desktop"]
 
     public init(bundle: String, name: String, path: String?) {
         // "T3 Code (Beta)" is still T3 Code.

@@ -90,10 +90,11 @@ struct MediaArt: View {
 
 /// Bars that move while something plays. Like the dots, Core Animation runs them without waking the app.
 struct SoundBars: NSViewRepresentable {
+    var isPlaying = true
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     func makeNSView(context: Context) -> BarsView { BarsView() }
-    func updateNSView(_ view: BarsView, context: Context) { view.isAnimated = !reduceMotion }
+    func updateNSView(_ view: BarsView, context: Context) { view.isPlaying = isPlaying; view.isAnimated = !reduceMotion && isPlaying }
     func sizeThatFits(_ proposal: ProposedViewSize, nsView: BarsView, context: Context) -> CGSize? { BarsView.size }
 }
 
@@ -115,6 +116,13 @@ final class BarsView: NSView {
         return bar
     }
 
+    /// Paused, the bars lie down where they are.
+    var isPlaying = true {
+        didSet {
+            guard isPlaying != oldValue else { return }
+            for (bar, move) in zip(bars, Self.moves) { bar.setAffineTransform(CGAffineTransform(scaleX: 1, y: isPlaying ? move.heights[0] : 0.25)) }
+        }
+    }
     var isAnimated = false {
         didSet { if isAnimated != oldValue { animate() } }
     }

@@ -26,6 +26,8 @@ struct PanelContent: View {
                 let page = model.page, visit = model.visits
                 if assistant.isOpen {
                     AskView(assistant: assistant)
+                } else if model.dictation.isShowing, let notice = model.dictation.notice {
+                    DictationNotice(notice: notice, dictation: model.dictation)
                 } else {
                 Kept(visit: visit, isShown: page == .home) { HomeView(model: model, calls: calls) }
                 Kept(visit: visit, isShown: page == .conductor) { ConductorPage(model: model) }
@@ -52,6 +54,7 @@ struct PanelContent: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .onChange(of: model.page) { onPage() }
         .onChange(of: model.note) { onPage() }
+        .onChange(of: model.dictation.isShowing) { onPage() }
         .onChange(of: assistant.isOpen) { onPage() }
         .onChange(of: assistant.isHearing) { if assistant.isOpen { onPage() } }
     }
@@ -162,14 +165,18 @@ struct WingView: View {
     var body: some View {
         Group {
             switch (model.bar, side) {
-            case (.agents(let state, let count, let besideMusic), .left):
-                // The count moves over to the dots while something plays.
+            case (.agents(let state, let count, _), .left):
                 HStack(spacing: 5) {
                     StateIcon(state: state)
-                    if besideMusic { number(count) }
+                    Text("\(count)").foregroundStyle(.secondary).accessibilityLabel("\(count) active agents")
                 }
-            case (.agents(_, let count, let besideMusic), .right):
-                if besideMusic { SoundBars() } else { number(count) }
+            case (.agents(_, _, let beside), .right):
+                switch beside {
+                case .playing: SoundBars().accessibilityLabel("Playing")
+                case .paused: SoundBars(isPlaying: false).opacity(0.5).accessibilityLabel("Paused")
+                case .app(let path?): Image(nsImage: AppIcon.image(path)).resizable().interpolation(.high).frame(width: 18, height: 18).accessibilityHidden(true)
+                case .app(nil): Image(systemName: "terminal").foregroundStyle(.secondary).accessibilityHidden(true)
+                }
             case (.timer, .left): Image(systemName: "timer").foregroundStyle(.orange).accessibilityHidden(true)
             case (.timer(let timer), .right):
                 TimelineView(.periodic(from: timer.end, by: 1)) { context in
@@ -178,12 +185,11 @@ struct WingView: View {
             case (.dictation(let phase), .left):
                 switch phase {
                 case .writing: WorkingDots().accessibilityLabel("Writing")
-                case .copied: Image(systemName: "checkmark.circle.fill").foregroundStyle(.green).accessibilityHidden(true)
-                case .failed: Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange).accessibilityLabel(model.dictation.problem ?? "Dictation failed")
+                case .failed: Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange).accessibilityLabel("Dictation failed")
                 default: Image(systemName: "mic.fill").foregroundStyle(.white).accessibilityLabel("Dictating")
                 }
             case (.dictation(let phase), .right):
-                if phase == .copied { Text("Copied") } else if phase != .failed { VoiceWaves(voice: model.dictation.voice).accessibilityHidden(true) }
+                if phase != .failed { VoiceWaves(voice: model.dictation.voice).accessibilityHidden(true) }
             case (.call(let since), .left):
                 Image(systemName: since == nil ? "phone.fill" : "record.circle").foregroundStyle(since == nil ? .green : .red)
                     .accessibilityLabel(since == nil ? "On a call" : "Transcribing a call")
@@ -203,10 +209,6 @@ struct WingView: View {
         .font(.callout.weight(.medium))
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .environment(\.colorScheme, .dark)
-    }
-
-    private func number(_ count: Int) -> some View {
-        Text("\(count)").foregroundStyle(.secondary).accessibilityLabel("\(count) active agents")
     }
 }
 

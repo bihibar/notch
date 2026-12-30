@@ -67,6 +67,8 @@ final class AppModel {
     /// running timer.
     /// Something playing shares the place of the agents.
     enum BarItem: Equatable {
+        /// What's on the other side of the notch from the agents. There's always something, so they never have to move.
+        enum Beside: Equatable { case playing, paused, app(String?) }
         case dictation(Dictation.Phase)
         /// `since` is nil until it's being transcribed.
         case call(since: Date?)
@@ -76,7 +78,7 @@ final class AppModel {
         case callNotes(CallsModel.Step)
         /// They're done, a moment ago.
         case callReady
-        case agents(AgentState, count: Int, besideMusic: Bool)
+        case agents(AgentState, count: Int, beside: Beside)
         case timer(Countdown)
         case media
     }
@@ -97,17 +99,17 @@ final class AppModel {
         else if active.first?.state != .needsYou, case .detected = calls.phase { new = .call(since: nil) }
         else if active.first?.state != .needsYou, case .writing = calls.phase { new = .callNotes(calls.step) }
         else if active.first?.state != .needsYou, calls.ready != nil { new = .callReady }
-        else if let first = active.first, first.state == .needsYou || countdowns.isEmpty { new = .agents(first.state, count: active.count, besideMusic: media.isPlaying) }
+        else if let first = active.first, first.state == .needsYou || countdowns.isEmpty { new = .agents(first.state, count: active.count, beside: media.isPlaying ? .playing : media.rows.isEmpty ? .app(first.place?.path) : .paused) }
         else { new = countdowns.first.map(BarItem.timer) ?? (media.isPlaying ? .media : nil) }
         let width: CGFloat
         switch new {
         case nil: width = 0
-        // Dots and count together on one side, with the bars on the other.
-        case .agents(_, _, let besideMusic): width = besideMusic ? 46 : 36
+        // The same whatever plays, so nothing shifts when it's paused.
+        case .agents: width = 46
         case .media: width = 36
         // A mark, and waves on the other side. A call needs the room for itself.
         case .call, .callProblem: width = 46
-        case .dictation(.copied), .callNotes, .callReady: width = 62
+        case .callNotes, .callReady: width = 62
         case .dictation: width = 46
         case .timer(let timer): width = timer.end.timeIntervalSinceNow >= 3600 ? 72 : 56
         }
@@ -133,11 +135,63 @@ final class AppModel {
 
     /// Claude Code sessions, and Conductor's chats that they don't already cover.
     private(set) var allSessions: [AgentSession] = []
+    /// With those in apps the user switched off.
+    @ObservationIgnored private(set) var everySession: [AgentSession] = []
+
+    /// Which apps the user wants in the notch.
+    private(set) var apps = AppModel.savedApps
+    /// Apps for agents on this Mac.
+    private(set) var installed = AppModel.findApps()
+
+    private static var savedApps: AppChoice {
+        UserDefaults.standard.data(forKey: "apps").flatMap { try? JSONDecoder().decode(AppChoice.self, from: $0) } ?? AppChoice()
+    }
+
+    private static func findApps() -> [AgentPlace] {
+        AgentPlace.agentApps.compactMap { bundle in
+            NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundle).map { AgentPlace(bundle: bundle, name: $0.deletingPathExtension().lastPathComponent, path: $0.path) }
+        }.sorted { $0.name < $1.name }
+    }
+
+    func lookForApps() {
+        let found = Self.findApps()
+        if found != installed { installed = found }
+    }
+
+    var appList: [AgentPlace] { apps.all(installed: installed) }
+    /// The one with a button on the front page.
+    var appButton: AgentPlace? { apps.button(among: appList, usual: conductor.workspaces.isEmpty ? nil : "Conductor") }
+
+    func show(_ app: AgentPlace, _ isShown: Bool) {
+        if isShown { apps.hidden.remove(app.name) } else { apps.hidden.insert(app.name) }
+        saveApps()
+        combine()
+    }
+
+    /// Pressed again, there's no button.
+    func pin(_ app: AgentPlace) {
+        apps.pinned = appButton?.name == app.name ? "" : app.name
+        saveApps()
+    }
+
+    private func saveApps() { UserDefaults.standard.set(try? JSONEncoder().encode(apps), forKey: "apps") }
+
+    func open(_ app: AgentPlace) {
+        if app.name == "Conductor", !conductor.workspaces.isEmpty { page = .conductor; return }
+        guard let path = app.path else { return }
+        NSWorkspace.shared.openApplication(at: URL(fileURLWithPath: path), configuration: .init())
+    }
 
     private func combine() {
         let known = Set(sessions.map(\.id))
         let new = conductor.sessions.isEmpty ? sessions : (sessions + conductor.sessions.filter { !known.contains($0.id) }).sortedForDisplay()
-        if new != allSessions { allSessions = new }
+        if new != everySession {
+            everySession = new
+            var choice = apps
+            if choice.add(new) { apps = choice; saveApps() }
+        }
+        let shown = apps.shown(new)
+        if shown != allSessions { allSessions = shown }
         updateBar()
     }
 
@@ -267,7 +321,7 @@ final class AppModel {
     }
 
     /// Something needs to stay on screen even when the pointer is elsewhere.
-    var isPinned: Bool { lingers || assistant.isOpen || chat?.state == .sending || page == .chat && !reply.isEmpty || !ringing.isEmpty }
+    var isPinned: Bool { lingers || dictation.isPinned || assistant.isOpen || chat?.state == .sending || page == .chat && !reply.isEmpty || !ringing.isEmpty }
 
     /// The notch plus room for status on both sides when there is any.
     var collapsedSize: CGSize {
@@ -312,6 +366,7 @@ final class AppModel {
         dictation.canStart = { [weak self] in self?.assistant.isHearing == false }
         dictation.onMicrophone = { [weak self] isOn in if isOn { self?.media.hold() } else { self?.media.release() } }
         dictation.onChange = { [weak self] in self?.updateBar() }
+        dictation.onPinned = { [weak self] in DispatchQueue.main.async { self?.onPinned() } }
         dictation.start()
         ai.onChange = { [weak self] in self?.assistant.changedAI() }
         // Once everything else is up.
@@ -440,8 +495,8 @@ final class AppModel {
             guard let alarm = timer.alarm else { return "Timer \(timer.label): \(timer.remaining(at: now)) left" }
             return "Alarm \(timer.label): \(Alarm.describe(timer.end, now: now))\(alarm.repeats.map { ", \($0)" } ?? "")"
         }
-        lines += allSessions.map { "\($0.name), \($0.label): \($0.stateName), \($0.detail), for \(Format.elapsed(now.timeIntervalSince($0.since)))" }
-        if allSessions.isEmpty { lines.append("No agents running") }
+        lines += everySession.map { "\($0.name), \($0.label): \($0.stateName), \($0.detail), for \(Format.elapsed(now.timeIntervalSince($0.since)))" }
+        if everySession.isEmpty { lines.append("No agents running") }
         return lines.joined(separator: "\n")
     }
 
@@ -503,7 +558,7 @@ final class AppModel {
         chat = nil
         note = nil
         showsMore = false
-        dictation.forgetProblem()
+        dictation.didClose()
     }
 
     func setConnectsClaude(_ connects: Bool) {

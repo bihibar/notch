@@ -13,12 +13,14 @@ struct LiveText: View {
     let text: String
     /// Grows to this many lines, and only the last ones stay in view after that.
     var limit = 3
+    /// Room for this many even with fewer words.
+    var least = 3
     @State private var words: [Word] = []
     @State private var next = 0
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        WordFlow(limit: limit) {
+        WordFlow(limit: limit, least: least) {
             ForEach(words) { word in
                 Text(word.text)
                     .fixedSize()
@@ -76,8 +78,7 @@ struct LiveText: View {
 
 /// Lines of words around the middle, with only the last few in view.
 private struct WordFlow: Layout {
-    let limit: Int
-    private static let least = 3
+    let limit: Int, least: Int
 
     private func arrange(_ width: CGFloat, _ sizes: [CGSize]) -> (rows: [(range: Range<Int>, width: CGFloat)], height: CGFloat, space: CGFloat) {
         let line = sizes.map(\.height).max() ?? 20, height = line * 1.1, space = line * 0.22
@@ -99,7 +100,7 @@ private struct WordFlow: Layout {
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache sizes: inout [CGSize]) -> CGSize {
         let width = proposal.width ?? 340
         let (rows, height, _) = arrange(width, sizes)
-        return CGSize(width: width, height: height * CGFloat(max(Self.least, min(rows.count, limit))))
+        return CGSize(width: width, height: height * CGFloat(max(least, min(rows.count, limit))))
     }
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache sizes: inout [CGSize]) {

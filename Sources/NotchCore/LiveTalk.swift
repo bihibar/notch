@@ -53,6 +53,19 @@ public enum LiveTalk {
         return ["bye", "goodbye", "bye bye", "okay bye", "ok bye", "thanks bye", "thank you bye", "that's all", "that's all thanks", "that's it thanks", "hang up", "end call", "end the call"].contains(phrase(text))
     }
 
+    /// Whether these words are something for it. Until they are, what it said last stays where it is.
+    /// `isOver`: the user has paused, so there won't be more.
+    public static func isMeant(_ text: String, isOver: Bool, after reply: String) -> Bool {
+        if isOver, isStop(text) || isGoodbye(text) { return true }
+        let sounds: Set = ["um", "uh", "uhm", "hmm", "hm", "mm", "mhm", "mmm", "ah", "oh", "er", "eh", "huh"]
+        let words = words(text).filter { !sounds.contains($0) }
+        guard isOver else { return words.count >= (reply.isEmpty ? 1 : 3) }
+        // "Okay" after an answer needs nothing. After a question it does.
+        let nods: Set = ["okay", "ok", "yeah", "yep", "right", "cool", "nice", "great", "good", "thanks", "thank", "you", "alright", "perfect", "i", "see", "got", "it"]
+        let isAsked = reply.contains("?") || reply.contains("pick:")
+        return !words.isEmpty && (isAsked || reply.isEmpty || !words.allSatisfy(nods.contains))
+    }
+
     /// A clear yes or no to a question, and only when that's all that was said.
     public static func answer(_ text: String) -> Bool? {
         switch phrase(text) {

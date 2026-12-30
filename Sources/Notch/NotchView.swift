@@ -1,24 +1,27 @@
 import NotchCore
+import ServiceManagement
 import SwiftUI
 
 /// One shape that hangs from the top of the screen: the notch, which grows to hold the details.
 struct NotchView: View {
     static let expandedWidth: CGFloat = 380
-    static let wingWidth: CGFloat = 36
 
     @ObservedObject var model: AppModel
+    @ObservedObject var assistant: AssistantModel
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         let isOpen = model.isExpanded
         VStack(spacing: 0) {
-            NotchBar(sessions: model.activeSessions)
+            NotchBar(item: model.barItem, wingWidth: model.wingWidth)
                 .frame(width: isOpen ? Self.expandedWidth : model.collapsedSize.width, height: model.notchSize.height)
             if isOpen {
-                DetailPanel(model: model)
-                    .frame(width: Self.expandedWidth)
-                    .fixedSize()
-                    .transition(.opacity)
+                Group {
+                    if assistant.isOpen { AskView(assistant: assistant) } else { DetailPanel(model: model) }
+                }
+                .frame(width: Self.expandedWidth)
+                .fixedSize()
+                .transition(.opacity)
             }
         }
         .onGeometryChange(for: CGSize.self) { $0.size } action: { model.panelSize = $0 }
@@ -31,7 +34,9 @@ struct NotchView: View {
         .environment(\.colorScheme, .dark)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .animation(reduceMotion ? nil : .spring(duration: 0.38, bounce: 0.18), value: isOpen)
-        .animation(reduceMotion ? nil : .snappy(duration: 0.25), value: model.activeSessions.isEmpty)
+        .animation(reduceMotion ? nil : .spring(duration: 0.38, bounce: 0.18), value: assistant.isOpen)
+        .animation(reduceMotion ? nil : .snappy(duration: 0.25), value: model.wingWidth)
+        .animation(reduceMotion ? nil : .snappy(duration: 0.25), value: assistant.phase)
     }
 }
 
@@ -81,21 +86,54 @@ private struct NotchBackground: View {
     }
 }
 
-/// Status on either side of the notch, shown when an agent is active.
+/// Status on either side of the notch: agents, or a running timer.
 private struct NotchBar: View {
-    let sessions: [AgentSession]
+    let item: AppModel.BarItem?
+    let wingWidth: CGFloat
 
     var body: some View {
         HStack(spacing: 0) {
-            if let first = sessions.first {
-                StateIcon(state: first.state).frame(width: NotchView.wingWidth)
+            switch item {
+            case .agents(let session, let count):
+                StateIcon(state: session.state).frame(width: wingWidth)
                 Spacer(minLength: 0)
-                Text("\(sessions.count)").monospacedDigit().foregroundStyle(.secondary).frame(width: NotchView.wingWidth)
+                Text("\(count)").foregroundStyle(.secondary).frame(width: wingWidth)
+                    .accessibilityLabel("\(count) active agents. \(session.name): \(session.detail)")
+            case .timer(let timer):
+                Image(systemName: "timer").foregroundStyle(.orange).frame(width: wingWidth).accessibilityHidden(true)
+                Spacer(minLength: 0)
+                TimelineView(.periodic(from: timer.end, by: 1)) { context in
+                    Text(timer.remaining(at: context.date)).foregroundStyle(.orange)
+                }
+                .frame(width: wingWidth)
+            case nil:
+                EmptyView()
             }
         }
+        .monospacedDigit()
         .font(.callout.weight(.medium))
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(sessions.first.map { "\(sessions.count) active agents. \($0.name): \($0.detail)" } ?? "No active agents")
+        .accessibilityElement(children: .combine)
+    }
+}
+
+private struct TimerRow: View {
+    let timer: Countdown
+    let cancel: (Countdown) -> Void
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "timer").foregroundStyle(.orange).frame(width: 20).accessibilityHidden(true)
+            Text(timer.label).font(.headline).lineLimit(1)
+            Spacer()
+            TimelineView(.periodic(from: .now, by: 1)) { context in
+                Text(timer.remaining(at: context.date)).monospacedDigit().foregroundStyle(.secondary)
+            }
+            Button { cancel(timer) } label: { Image(systemName: "xmark.circle.fill") }
+                .buttonStyle(.plain)
+                .foregroundStyle(.secondary)
+                .accessibilityLabel("Cancel \(timer.label)")
+                .help("Cancel")
+        }
     }
 }
 
@@ -104,13 +142,47 @@ private struct DetailPanel: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
+            ForEach(model.ringing) { timer in
+                HStack {
+                    Label("\(timer.label) is done", systemImage: "bell.fill").font(.headline)
+                    Spacer()
+                    Button("Stop") { model.dismissRinging() }.buttonStyle(.borderedProminent)
+                }
+            }
+            askButton
+            ForEach(model.timers) { TimerRow(timer: $0, cancel: model.cancel) }
+            Divider()
             agents
             Divider()
             UsageSection(usage: model.usage)
         }
         .padding(EdgeInsets(top: 12, leading: 20, bottom: 22, trailing: 20))
         .contentShape(Rectangle())
-        .contextMenu { Button("Quit Notch") { NSApp.terminate(nil) } }
+        .contextMenu {
+            Toggle("Open at Login", isOn: Binding(
+                get: { SMAppService.mainApp.status == .enabled },
+                set: { try? $0 ? SMAppService.mainApp.register() : SMAppService.mainApp.unregister() }
+            ))
+            if model.isConnected { Button("Disconnect Claude Code") { model.disconnect() } }
+            Divider()
+            Button("Quit Notch") { NSApp.terminate(nil) }
+        }
+    }
+
+    private var askButton: some View {
+        Button { model.assistant.open() } label: {
+            HStack(spacing: 10) {
+                Image(systemName: "mic.fill").frame(width: 20)
+                Text("Ask anything")
+                Spacer()
+                Text(HotKey.label).font(.callout)
+            }
+            .foregroundStyle(.secondary)
+            .frame(minHeight: 28)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Ask anything")
     }
 
     @ViewBuilder private var agents: some View {

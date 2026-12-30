@@ -40,4 +40,24 @@ SWIFT
 sleep 6
 screencapture -x build/shots/open.png
 pgrep -x Notch
+pkill -x Notch
+swift - <<'SWIFT'
+import AppKit
+CGWarpMouseCursorPosition(CGPoint(x: 40, y: 600))
+SWIFT
+
+# The assistant, with a stand-in for Claude that really calls the timer tool.
+mkdir -p ~/.local/bin
+cp scripts/ci-fake-claude.py ~/.local/bin/claude
+chmod +x ~/.local/bin/claude
+open build/Notch.app --args --ask "Set a pasta timer for ten minutes"
+sleep 12
+screencapture -x build/shots/ask.png
+pkill -x Notch
+sleep 1
+open build/Notch.app
+sleep 4
+screencapture -x build/shots/timer.png
+cat ~/.notch/fake-claude.log
+grep -q "Timer started" ~/.notch/fake-claude.log
 [ "$(ls ~/.notch/sessions/*.json | wc -l)" -eq 3 ]

@@ -21,6 +21,11 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
     <key>CFBundleVersion</key><string>1</string>
     <key>LSMinimumSystemVersion</key><string>14.0</string>
     <key>LSUIElement</key><true/>
+    <key>NSMicrophoneUsageDescription</key><string>Notch listens when you ask it something.</string>
+    <key>NSSpeechRecognitionUsageDescription</key><string>Notch turns what you say into text.</string>
+    <key>NSCalendarsFullAccessUsageDescription</key><string>Notch checks and adds events when you ask.</string>
+    <key>NSRemindersFullAccessUsageDescription</key><string>Notch adds reminders when you ask.</string>
+    <key>NSAppleEventsUsageDescription</key><string>Notch controls Music and Spotify when you ask.</string>
     <key>NSHighResolutionCapable</key><true/>
 </dict>
 </plist>

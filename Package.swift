@@ -14,5 +14,6 @@ targets.append(.executableTarget(name: "Notch", dependencies: ["NotchCore"]))
 let package = Package(
     name: "Notch",
     platforms: [.macOS(.v14)],
+    products: [.library(name: "NotchCore", targets: ["NotchCore"])],
     targets: targets
 )

@@ -43,6 +43,9 @@ public struct SessionStore: Sendable {
     public func prepare() throws {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
                                                 attributes: [.posixPermissions: 0o700])
+        // The parent also holds the assistant's socket.
+        try FileManager.default.setAttributes([.posixPermissions: 0o700],
+                                              ofItemAtPath: directory.deletingLastPathComponent().path)
     }
 
     private func read(_ file: URL) -> AgentSession? {

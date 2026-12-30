@@ -65,8 +65,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             guard let self else { return }
             panel.acceptsKeyboard = isOpen
             trackPointer()
-            // The panel doesn't activate the app, so closing returns typing to where it was.
-            if isOpen { panel.makeKey() } else { panel.resignKey(); panel.orderFrontRegardless() }
+            if isOpen {
+                panel.makeKey()
+            } else if panel.isKeyWindow {
+                // Leaving the screen for a moment is what hands typing back to the app in use.
+                panel.orderOut(nil)
+                panel.orderFrontRegardless()
+            }
         }.store(in: &subscriptions)
         model.$ringing.receive(on: DispatchQueue.main).sink { [weak self] _ in self?.trackPointer() }.store(in: &subscriptions)
 

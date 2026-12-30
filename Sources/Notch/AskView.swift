@@ -44,7 +44,10 @@ struct AskView: View {
         }
         .padding(EdgeInsets(top: 14, leading: 20, bottom: 18, trailing: 20))
         .onAppear { isFocused = true }
-        .onChange(of: assistant.phase) { isFocused = assistant.phase == .ready }
+        .onChange(of: assistant.phase) {
+            // The field is gone while busy, so it needs focus again afterwards.
+            if case .busy = assistant.phase { isFocused = false } else { isFocused = true }
+        }
     }
 
     private var answer: some View {

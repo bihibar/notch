@@ -19,6 +19,7 @@ def emit(**event):
 call("initialize", protocolVersion="2025-06-18")
 for _ in sys.stdin:
     emit(type="stream_event", event={"type": "content_block_start", "content_block": {"type": "tool_use", "name": "mcp__notch__set_timer"}})
+    call("tools/call", name="set_timer", arguments={"seconds": 24, "label": "Tea"})
     reply = call("tools/call", name="set_timer", arguments={"seconds": 600, "label": "Pasta"})
     with open(os.path.expanduser("~/.notch/fake-claude.log"), "a") as log:
         log.write(json.dumps(reply) + "\n")

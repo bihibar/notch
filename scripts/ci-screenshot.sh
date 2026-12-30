@@ -54,10 +54,28 @@ open build/Notch.app --args --ask "Set a pasta timer for ten minutes"
 sleep 12
 screencapture -x build/shots/ask.png
 pkill -x Notch
-sleep 1
+for id in a b c; do send "{\"session_id\":\"$id\",\"cwd\":\"/x\",\"hook_event_name\":\"SessionEnd\"}"; done
 open build/Notch.app
-sleep 4
+sleep 3
 screencapture -x build/shots/timer.png
+sleep 11
+screencapture -x build/shots/ringing.png
+
+# The shortcut opens the panel over another app; Esc closes it and typing goes back to that app.
+# Only reported, because it depends on the runner letting scripts press keys.
+pkill -x Notch
+open build/Notch.app
+open -e README.md
+sleep 4
+osascript -e 'tell application "System Events" to key code 49 using {shift down, option down}' || true
+sleep 3
+screencapture -x build/shots/shortcut.png
+osascript -e 'tell application "System Events" to key code 53' || true
+sleep 1
+osascript -e 'tell application "System Events" to keystroke "typed after closing "' || true
+sleep 1
+screencapture -x build/shots/after.png
+pgrep -x Notch
 cat ~/.notch/fake-claude.log
 grep -q "Timer started" ~/.notch/fake-claude.log
 [ "$(ls ~/.notch/sessions/*.json | wc -l)" -eq 3 ]

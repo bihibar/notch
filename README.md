@@ -3,14 +3,20 @@
 A small macOS app that lives in the notch.
 
 - **Beside the notch:** what your Claude Code and Conductor sessions are doing, most urgent first.
-- **Ask:** press ⇧⌥Space and talk, or type. It answers, sets timers, adds reminders and events, finds files, controls music and
+- **Talk:** press ⇧⌥Space and it's like a phone call: speak, hear the answer, keep going, or cut in. Say bye, or press the shortcut
+  again, to hang up. A silent call ends after a minute. Needs macOS 26.
+- **Ask:** type instead. It answers, sets timers, adds reminders and events, finds files, controls music and
   volume, searches the web, and runs your shortcuts. Esc closes it.
 - **Use any app:** "open Slack and tell Sam I'm running late". It reads the app's buttons and fields as text and works them.
-  It asks before anything is sent, deleted or bought.
+  It just does what you ask, and checks first only when something is critical: deleting, paying, or a message like a resignation.
+- **Direct messages:** "tell Sam I'm late" goes out in Slack or Discord, or in the chat that's open in your browser. It checks the name,
+  the field and the text before it presses Return, and sends nothing if any of them is off.
+- **Memory and notes:** it remembers lasting facts you mention and keeps notes, as text files you can edit (Settings > Memory).
+- **Running sessions:** click one to open its chat in Claude, Conductor or the terminal. For Claude and Conductor, you can write to it from the notch.
 - **Pictures and the screen:** paste, drop or pick a picture, attach the screen, or ask "what's on my screen?"
 - **Conductor:** see workspaces by repository, switch with a click or by voice, and start new tasks.
 - **Calls:** notices a call in any app and offers to transcribe it. Afterwards you get notes and the transcript. Needs macOS 26.
-- **Hover:** the notch grows to show all of it, with memory, CPU, disk, network and battery in one line.
+- **Hover:** the panel comes out of the notch where your pointer is, with everything on it and memory, CPU, disk, network and battery in one line.
 
 Written in Swift with no dependencies. Uses Liquid Glass on macOS 26 and the standard material on macOS 14 and 15.
 
@@ -35,16 +41,25 @@ Session status never leaves your Mac.
 
 The assistant is Claude Code itself (Haiku), started in the background with your existing sign-in, so questions count
 towards your Claude usage. It gets web search and the fixed list of actions in `AssistantTool.swift`: no shell, and it can find
-and open files but not read or change them. It asks before running a shortcut, and before opening a page once text from
-elsewhere is in the conversation. `AppRules` decides what needs approval in other apps; terminals, password managers and System
+and open files but not read or change them. It acts without asking, except for critical steps. `AppRules` decides which those are, and Claude
+can flag more; terminals, password managers and System
 Settings are off limits. Your questions, pictures, and anything an action returns, such as an app's text, go to Claude.
 
 Speech is turned into text on your Mac on macOS 26. Earlier versions may use Apple's servers for some languages.
+
+Plain requests, such as opening an app, a timer or a direct message, are recognized on the Mac and done without Claude. For others, the text of the
+window in front goes along when the request seems to be about it, so Claude can act at once. It uses the browser and tab you have open, opens a
+new tab for something new, and looks facts up in the background.
+
+What it remembers is in `~/.notch/memory.md` and goes to Claude with each conversation. Notes are in `~/.notch/notes` and go there only when
+they're looked up. Passwords and card numbers are refused.
 
 Calls are noticed through Core Audio's own notices, so nothing polls. Audio is never stored. The transcript goes to Claude for
 the notes, and both are kept in `~/.notch/calls`. Tell people when you transcribe them; some places require their consent.
 
 Conductor's local database is only read. Switching and new tasks go through its `conductor://` links.
+
+The panel opens and closes by bending its window, as the Dock does, through a private call. Without it, the panel moves in a simpler way.
 
 The glass is Apple's, with less blur than the system's setting. That uses private values; if macOS drops them, it's standard glass.
 
@@ -52,7 +67,8 @@ The glass is Apple's, with less blur than the system's setting. That uses privat
 
 - There's no wake word. Listening starts only with the shortcut or the microphone button.
 - Only sessions running on this Mac appear, not cloud ones.
-- Conductor has no way for other apps to send to an existing local chat or to press Create; Notch opens the right place.
+- Conductor has no way for other apps to press Create on a new task; Notch opens the right place.
+- Without headphones, the microphone also hears the replies. Notch filters them out by their words, which can miss.
 - Transcripts tell you apart from everyone else, but not the others from each other.
 - After you approve a command, the session says "Wants to use…" until that command finishes. Claude Code doesn't report the approval itself.
 

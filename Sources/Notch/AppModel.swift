@@ -8,6 +8,11 @@ final class AppModel: ObservableObject {
     @Published private(set) var isConnected = false
     @Published private(set) var connectError: String?
     @Published private(set) var isExpanded = false
+    /// Laid out open. Stays so after `isExpanded` ends, until it has gone from the screen.
+    @Published var isDrawn = false
+    @Published var isSolid = false
+    /// Moves by bending the window, so the views themselves change at once.
+    var bends = false
     @Published private(set) var timers: [Countdown] = []
     /// Timers that went off and haven't been dismissed.
     @Published private(set) var ringing: [Countdown] = []
@@ -20,7 +25,7 @@ final class AppModel: ObservableObject {
     /// Gives typing back to the app in use.
     var releaseKeyboard: () -> Void = {}
 
-    enum Page { case home, conductor, settings }
+    enum Page { case home, conductor, settings, chat }
 
     /// Size of the physical notch (or of the stand-in on displays without one).
     @Published var notchSize = CGSize(width: 180, height: 32)
@@ -37,6 +42,7 @@ final class AppModel: ObservableObject {
     private var ring: Timer?
     private var toolSocket: SocketServer?
     private lazy var actions = MacActions(model: self)
+    private(set) lazy var memory = Memory(directory: store.directory.deletingLastPathComponent())
 
     /// What sits beside the notch. An agent that needs the user comes first, then a call being transcribed, then a running timer.
     enum BarItem: Equatable {
@@ -100,8 +106,56 @@ final class AppModel: ObservableObject {
             + conductor.workspaces.prefix(40).map(\.name)).prefix(100))
     }
 
+    // MARK: A running session's chat
+
+    struct Chat: Equatable {
+        enum State: Equatable { case ready, sending, sent, failed(String) }
+        var session: AgentSession
+        var host: SessionHost?
+        var state = State.ready
+    }
+
+    @Published private(set) var chat: Chat?
+    @Published var reply = ""
+
+    /// Brings a session's chat to the front, and offers to write to it from here.
+    func openChat(_ session: AgentSession) {
+        chat = Chat(session: session)
+        page = .chat
+        let owner = workspace(of: session), id = conductor.chats[session.id]
+        Task {
+            let host: SessionHost?
+            if let owner { host = .conductor(workspace: owner, chat: id) } else { host = await Task.detached { SessionHost.find(session) }.value }
+            guard chat?.session.id == session.id else { return }
+            chat?.host = host
+            await host?.show()
+        }
+    }
+
+    func sendReply() {
+        let text = reply.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        guard !text.isEmpty, var current = chat, let host = current.host, current.state != .sending else { return }
+        current.state = .sending
+        chat = current
+        Task {
+            do {
+                try await actions.reply(text, in: host)
+                if chat?.session.id == current.session.id { chat?.state = .sent }
+                reply = ""
+            } catch {
+                if chat?.session.id == current.session.id { chat?.state = .failed((error as? ToolError)?.message ?? error.localizedDescription) }
+            }
+        }
+    }
+
+    func closeChat() {
+        chat = nil
+        reply = ""
+        if page == .chat { page = .home }
+    }
+
     /// Something needs to stay on screen even when the pointer is elsewhere.
-    var isPinned: Bool { assistant.isOpen || !ringing.isEmpty || calls.isPinned }
+    var isPinned: Bool { assistant.isOpen || chat?.state == .sending || page == .chat && !reply.isEmpty || !ringing.isEmpty || calls.isPinned }
 
     /// The notch plus room for status on both sides when there is any.
     var collapsedSize: CGSize {
@@ -124,6 +178,13 @@ final class AppModel: ObservableObject {
         assistant.socket = { [weak self] in
             guard let self else { throw CocoaError(.fileNoSuchFile) }
             return try serveTools()
+        }
+        assistant.memory = { [weak self] in self?.memory.summary() ?? "" }
+        assistant.glance = { [weak self] in await self?.actions.glance() ?? "" }
+        assistant.stopActions = { [weak self] in self?.actions.stop() }
+        assistant.perform = { [weak self] in
+            guard let self else { throw ToolError("Notch is closing.") }
+            return try await actions.perform($0.tool, $0.input).text
         }
         assistant.words = { [weak self] in self?.spokenNames ?? [] }
         calls.words = assistant.words
@@ -229,7 +290,7 @@ final class AppModel: ObservableObject {
     func setExpanded(_ expanded: Bool) {
         guard expanded != isExpanded else { return }
         isExpanded = expanded
-        if !expanded { page = .home }
+        if !expanded { page = .home; chat = nil }
         if expanded {
             isConnected = installer.isInstalled
             keepConnected()

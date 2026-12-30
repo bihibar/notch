@@ -46,14 +46,13 @@ struct Picture: Identifiable, Equatable {
 
     /// The screen the pointer is on, without Notch in it.
     @MainActor static func screen() async throws -> Picture {
-        let denied = "To see the screen, turn on Notch in System Settings > Privacy & Security > Screen & System Audio Recording, then try again."
-        guard CGPreflightScreenCaptureAccess() || CGRequestScreenCaptureAccess() else { throw ToolErrorText(denied) }
+        guard Permission.screen.isGranted else { throw MissingPermission(permission: .screen) }
         let pointer = NSEvent.mouseLocation
         let number = (NSScreen.screens.first { NSMouseInRect(pointer, $0.frame, false) } ?? NSScreen.main)?
             .deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID
         do {
             let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
-            guard let display = content.displays.first(where: { $0.displayID == number }) ?? content.displays.first else { throw ToolErrorText(denied) }
+            guard let display = content.displays.first(where: { $0.displayID == number }) ?? content.displays.first else { throw MissingPermission(permission: .screen) }
             let own = content.applications.filter { $0.processID == getpid() }
             let settings = SCStreamConfiguration()
             let scale = min(2, 1600 / Double(max(display.width, display.height)))
@@ -64,9 +63,11 @@ struct Picture: Identifiable, Equatable {
                 contentFilter: SCContentFilter(display: display, excludingApplications: own, exceptingWindows: []), configuration: settings)
             guard let picture = Picture(image, longSide: 1568) else { throw ToolErrorText("The screenshot couldn't be read.") }
             return picture
-        } catch let error as ToolErrorText { throw error } catch { throw ToolErrorText(denied) }
+        } catch let error as ToolErrorText { throw error } catch { throw MissingPermission(permission: .screen) }
     }
 }
+
+struct MissingPermission: Error { let permission: Permission }
 
 struct ToolErrorText: LocalizedError {
     let errorDescription: String?

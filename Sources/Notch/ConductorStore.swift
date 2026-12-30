@@ -10,6 +10,8 @@ final class ConductorStore: @unchecked Sendable {
         var sessions: [AgentSession] = []
         /// Workspace ids by chat id, to open the right one.
         var owners: [String: String] = [:]
+        /// Conductor's own chat ids, by the id used here.
+        var chats: [String: String] = [:]
     }
 
     static let bundle = "com.conductor.app"
@@ -67,6 +69,7 @@ final class ConductorStore: @unchecked Sendable {
             result.sessions.append(AgentSession(id: key, cwd: "/" + workspace.name.replacingOccurrences(of: "/", with: "∕"), state: state,
                                                 detail: "\(workspace.repo): \(detail)", since: row(4).flatMap(Self.date) ?? Date()))
             result.owners[key] = owner
+            result.chats[key] = id
         }
         return result
     }

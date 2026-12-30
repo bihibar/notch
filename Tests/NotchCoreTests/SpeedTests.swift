@@ -1,0 +1,105 @@
+import XCTest
+@testable import NotchCore
+
+final class QuickCommandTests: XCTestCase {
+    func testPlainRequests() {
+        func parse(_ text: String) -> QuickCommand? { QuickCommand.parse(text) }
+        XCTAssertEqual(parse("can u open slack for me"), .init("open_app", ["name": "slack"]))
+        XCTAssertEqual(parse("Open Visual Studio Code."), .init("open_app", ["name": "Visual Studio Code"]))
+        XCTAssertEqual(parse("set a timer for 10 minutes"), .init("set_timer", ["seconds": "600"]))
+        XCTAssertEqual(parse("30 second timer"), .init("set_timer", ["seconds": "30"]))
+        XCTAssertEqual(parse("pause the music"), .init("control_music", ["action": "pause"]))
+        let sent = QuickCommand("app_message", ["app": "Slack", "person": "rowan", "text": "this is a test"])
+        XCTAssertEqual(parse("okay can u text rowan in slack saying this is a test"), sent)
+        XCTAssertEqual(parse("open slack and dm rowan saying this is a test"), sent)
+        XCTAssertEqual(parse("my twitter is open in the browser, can u text jonaathan saying hey this is what im building"),
+                       .init("app_message", ["app": "Twitter", "person": "jonaathan", "text": "hey this is what im building"]))
+        XCTAssertEqual(parse("tell Rowan Rai on Slack that I'm late, sorry!")?.values["text"], "I'm late, sorry!")
+    }
+
+    func testAnythingElseGoesToClaude() {
+        for text in [
+            "okay can u not text rowan in slack saying this is a test", "don't text rowan in slack saying hi", "should i text rowan in slack saying hi",
+            "text him in slack saying hi", "text rowan in slack saying this", "text rowan in slack about the launch", "open slack and dm rowan regarding this",
+            "text rowan in slack saying i'm late and then open conductor", "text rowan and sam in slack saying hi", "open slack and dm rowan hello",
+            "text rowan saying hi", "text rowan in slack saying good morning in french", "open the last file", "open my notes", "open youtube.com",
+            "open slack and find the budget", "set a timer", "how long is a 10 minute timer", "why did you open slack", "text rowan in slack saying hi\nand more",
+        ] { XCTAssertNil(QuickCommand.parse(text), text) }
+    }
+}
+
+/// A chat app that reacts after a delay, like a real one.
+@MainActor
+private final class FakeChat: ChatApp {
+    var room = "general (Channel) - Acme - Slack", people = ["Rowan Rai"], field = "", query = "", isSwitching = false
+    var sent: [String] = [], delay = 0.05, asked: [String] = [], opens: String?, drafts = "", dropsText = false, isDenied = false
+
+    private func later(_ change: @escaping @MainActor () -> Void) {
+        let delay = delay
+        Task { @MainActor in try? await Task.sleep(for: .seconds(delay)); change() }
+    }
+    func title() -> String { room }
+    func focus() -> (id: Int, isField: Bool, value: String) { isSwitching ? (2, true, query) : (1, true, field) }
+    func texts() async -> [String] { ["1 textarea \(query)"] + (query.isEmpty ? [] : people.filter { $0.lowercased().hasPrefix(query.lowercased()) }.map { "2 row \($0) (away)" }) }
+    func type(_ text: String) async { later { if self.isSwitching { self.query = text } else if !self.dropsText { self.field += text } } }
+    func approve(_ text: String, to conversation: String) async throws {
+        guard AppRules.isCritical(text: text) else { return }
+        asked.append(text)
+        if isDenied { throw ToolError(ToolError.declined) }
+    }
+    func key(_ name: String, _ modifiers: Set<String>) throws {
+        later { [self] in
+            switch name {
+            case "k": isSwitching = true; query = ""
+            case "escape": isSwitching = false
+            case "return" where isSwitching: isSwitching = false; room = opens ?? "\(people[0]) (DM) - Acme - Slack"; field = drafts
+            case "return": sent.append("\(room): \(field)"); field = ""
+            default: break
+            }
+        }
+    }
+}
+
+@MainActor
+final class MessageFlowTests: XCTestCase {
+    private func attempt(_ app: FakeChat, _ text: String = "this is a test") async -> String {
+        do { return try await MessageFlow.send(text, to: "rowan", in: app, patience: 0.4) } catch let error as MessageFlow.NotSent { return "not sent: \(error.reason)" } catch {
+            return "stopped"
+        }
+    }
+
+    func testSendsQuickly() async {
+        let app = FakeChat(), start = Date()
+        let reply = await attempt(app)
+        XCTAssertEqual(reply, "Sent to Rowan Rai (DM).")
+        XCTAssertEqual(app.sent, ["Rowan Rai (DM) - Acme - Slack: this is a test"])
+        XCTAssertTrue(app.asked.isEmpty)
+        let took = Date().timeIntervalSince(start)
+        print("message flow took", took, "with an app that needs 0.05 s for each of 6 steps")
+        XCTAssertLessThan(took, 1.5)
+    }
+
+    func testNeverSendsToTheWrongPlace() async {
+        let two = FakeChat(); two.people = ["Rowan Rai", "Rowan Shah"]
+        let nobody = FakeChat(); nobody.people = ["Sam Lee"]
+        let channel = FakeChat(); channel.opens = "rowan-project (Channel) - Acme - Slack"
+        let group = FakeChat(); group.opens = "Rowan Rai, Sam Lee (DM) - Acme - Slack"
+        let other = FakeChat(); other.opens = "Sam Lee (DM) - Acme - Slack"
+        let draft = FakeChat(); draft.drafts = "half a thought"
+        let dropped = FakeChat(); dropped.dropsText = true
+        for app in [two, nobody, channel, group, other, draft, dropped] {
+            let reply = await attempt(app)
+            XCTAssertTrue(reply.hasPrefix("not sent"), reply)
+            try? await Task.sleep(for: .seconds(0.1))
+            XCTAssertTrue(app.sent.isEmpty, reply)
+        }
+    }
+
+    func testCriticalMessagesAreAskedAbout() async {
+        let app = FakeChat(); app.isDenied = true
+        let reply = await attempt(app, "I'm resigning today")
+        XCTAssertEqual(reply, "stopped")
+        XCTAssertEqual(app.asked.count, 1)
+        XCTAssertTrue(app.sent.isEmpty)
+    }
+}

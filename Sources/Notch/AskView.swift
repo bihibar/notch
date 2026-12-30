@@ -8,6 +8,10 @@ struct AskView: View {
     @State private var height: CGFloat = 0
 
     var body: some View {
+        if assistant.isInCall { CallView(assistant: assistant, level: assistant.voiceLevel) } else { chat }
+    }
+
+    private var chat: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
                 CircleButton("Start over", symbol: "square.and.pencil") { assistant.startOver() }
@@ -25,6 +29,8 @@ struct AskView: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             if let confirmation = assistant.confirmation { ConfirmationCard(confirmation: confirmation, answer: assistant.resolve) }
+            // Not while it's still answering: leaving then would lose the reply.
+            else if let permission = assistant.permission, !isBusy { PermissionCard(permission: permission, open: assistant.openSettings) }
             Composer(assistant: assistant)
         }
     }
@@ -54,6 +60,46 @@ struct AskView: View {
                 LinearGradient(colors: [.black.opacity(height > 300 ? 0 : 1), .black], startPoint: .top, endPoint: .bottom).frame(height: 18)
                 Color.black
             }
+        }
+    }
+}
+
+/// Talking, without a transcript to read: who's speaking, the latest words, and a way to hang up.
+private struct CallView: View {
+    @ObservedObject var assistant: AssistantModel
+    @ObservedObject var level: VoiceLevel
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var status: String {
+        if assistant.confirmation != nil { return "Yes or no?" }
+        if assistant.isTalking { return "Talking" }
+        if case .busy(let status) = assistant.phase { return status }
+        return assistant.phase == .listening ? "Listening" : "Connecting"
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 14) {
+                Circle()
+                    .fill(.white.opacity(0.25 + (assistant.isTalking ? 0.45 : level.value * 0.6)))
+                    .frame(width: 26, height: 26)
+                    .scaleEffect(reduceMotion ? 1 : 1 + (assistant.isTalking ? 0.12 : level.value * 0.35))
+                    .frame(width: 44, height: 44)
+                    .glassSurface(Circle())
+                    .animation(.easeOut(duration: 0.12), value: level.value)
+                    .animation(.easeInOut(duration: 0.25), value: assistant.isTalking)
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(status).font(.callout).foregroundStyle(.secondary)
+                    Text(assistant.caption.isEmpty ? "Go ahead, I'm listening." : assistant.caption)
+                        .font(.body.weight(.medium)).lineLimit(2, reservesSpace: true).truncationMode(.head)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .accessibilityElement(children: .combine)
+                CircleButton("Hang up", symbol: "phone.down.fill", tint: .red) { assistant.close() }
+            }
+            if let confirmation = assistant.confirmation { ConfirmationCard(confirmation: confirmation, answer: assistant.resolve) }
+            else if let permission = assistant.permission { PermissionCard(permission: permission, open: assistant.openSettings) }
         }
     }
 }
@@ -114,11 +160,28 @@ private struct ConfirmationCard: View {
             HStack {
                 Spacer()
                 Button("Cancel", role: .cancel) { answer(false) }
-                Button(confirmation.button) { answer(true) }.buttonStyle(.borderedProminent)
+                Button(confirmation.button) { answer(true) }.prominentGlassButton()
             }
         }
         .padding(12)
-        .background(.white.opacity(0.1), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .glassSurface(RoundedRectangle(cornerRadius: 14, style: .continuous))
+    }
+}
+
+private struct PermissionCard: View {
+    let permission: Permission
+    let open: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text(permission.reason).font(.callout.weight(.medium)).fixedSize(horizontal: false, vertical: true)
+            HStack {
+                Spacer()
+                Button("Open Settings", action: open).prominentGlassButton()
+            }
+        }
+        .padding(12)
+        .glassSurface(RoundedRectangle(cornerRadius: 14, style: .continuous))
     }
 }
 
@@ -170,8 +233,7 @@ private struct Composer: View {
                 }
             }
             .padding(5)
-            .background(.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
-            .overlay { RoundedRectangle(cornerRadius: 20, style: .continuous).strokeBorder(.white.opacity(0.28)) }
+            .glassSurface(RoundedRectangle(cornerRadius: 20, style: .continuous))
         }
         .onAppear { isFocused = true }
         .onChange(of: assistant.phase) { if !isBusy { isFocused = true } }
@@ -213,8 +275,7 @@ struct AskButton: View {
             }
         }
         .padding(5)
-        .background(.white.opacity(0.08), in: Capsule())
-        .overlay { Capsule().strokeBorder(.white.opacity(0.28)) }
+        .glassSurface(Capsule())
     }
 }
 
@@ -223,14 +284,16 @@ struct CircleButton: View {
     let symbol: String
     let value: Double
     let isProminent: Bool
+    let tint: Color?
     let action: () -> Void
     @State private var isHovered = false
 
-    init(_ title: String, symbol: String, value: Double = 1, isProminent: Bool = false, action: @escaping () -> Void) {
+    init(_ title: String, symbol: String, value: Double = 1, isProminent: Bool = false, tint: Color? = nil, action: @escaping () -> Void) {
         self.title = title
         self.symbol = symbol
         self.value = value
         self.isProminent = isProminent
+        self.tint = tint
         self.action = action
     }
 
@@ -240,7 +303,7 @@ struct CircleButton: View {
                 .font(.system(size: 12, weight: .semibold))
                 .foregroundStyle(isProminent ? .black : .white)
                 .frame(width: 28, height: 28)
-                .background(.white.opacity(isProminent ? 0.92 : isHovered ? 0.22 : 0.13), in: Circle())
+                .glassSurface(Circle(), tint: tint ?? (isProminent ? .white.opacity(0.92) : isHovered ? .white.opacity(0.2) : nil), isInteractive: true)
                 .contentShape(Circle())
         }
         .buttonStyle(.plain)

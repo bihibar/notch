@@ -20,6 +20,8 @@ final class AssistantTests: XCTestCase {
         XCTAssertEqual(line.filter { $0 == 0x0A }.count, 1, "one line, however many the user typed")
         let object = try JSONSerialization.jsonObject(with: line) as! [String: Any]
         XCTAssertEqual((object["message"] as! [String: Any])["content"] as? String, "[Thursday 1970-01-01T00:00] hey\nthere")
+        let seen = try Assistant.message("hi", screen: "in front: Helium", now: Date(timeIntervalSince1970: 0), timeZone: utc)
+        XCTAssertTrue(String(decoding: seen, as: UTF8.self).contains("[Thursday 1970-01-01T00:00; in front: Helium] hi"))
     }
 
     func testSentences() {

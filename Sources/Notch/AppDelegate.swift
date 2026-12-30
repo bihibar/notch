@@ -8,6 +8,13 @@ private final class NotchPanel: NSPanel {
     var acceptsKeyboard = false
     override var canBecomeKey: Bool { acceptsKeyboard }
     override var canBecomeMain: Bool { false }
+    // The panel is never the active window, but its switches should still show in color. Ignored if macOS stops asking.
+    @objc(_hasActiveAppearance) func hasActiveAppearance() -> Bool { true }
+    @objc(_hasActiveControls) func hasActiveControls() -> Bool { true }
+    @objc(_hasKeyAppearance) func looksKey() -> Bool { true }
+    @objc(hasKeyAppearance) func looksKeyPublic() -> Bool { true }
+    @objc(_hasMainAppearance) func looksMain() -> Bool { true }
+    @objc(hasMainAppearance) func looksMainPublic() -> Bool { true }
     // AppKit would otherwise push the window down below the menu bar.
     override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect { frameRect }
 }
@@ -24,6 +31,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var subscriptions: Set<AnyCancellable> = []
     private var monitors: [Any?] = []
     private var pointerTimer: Timer?
+    private let screenshots = ScreenshotWatch()
+    private var squeeze: Squeeze!
+    private var opening = 0
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         panel = NotchPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel],
@@ -40,6 +50,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         view.safeAreaRegions = []
         panel.contentView = view
 
+        squeeze = Squeeze(window: panel)
+        squeeze.sizes = { [model] in (model.panelSize, model.collapsedSize) }
         placePanel()
         NotificationCenter.default.addObserver(self, selector: #selector(placePanel),
                                                name: NSApplication.didChangeScreenParametersNotification, object: nil)
@@ -50,9 +62,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         monitors = [
             NSEvent.addGlobalMonitorForEvents(matching: moves) { [weak self] _ in self?.trackPointer() },
             NSEvent.addLocalMonitorForEvents(matching: moves) { [weak self] in self?.trackPointer(); return $0 },
+            NSEvent.addGlobalMonitorForEvents(matching: .flagsChanged) { [weak self] _ in self?.screenshots.modifiersChanged() },
+            NSEvent.addLocalMonitorForEvents(matching: .flagsChanged) { [weak self] in self?.screenshots.modifiersChanged(); return $0 },
         ]
         startPointerTimer()
         startAssistant()
+        warmUp()
+    }
+
+    /// Lays the open panel out once, unseen. The first time takes a tenth of a second, which would show.
+    private func warmUp() {
+        panel.alphaValue = 0
+        model.bends = true
+        model.isDrawn = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [self] in
+            if !model.isExpanded { model.isDrawn = false }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [self] in panel.alphaValue = 1 }
+        }
     }
 
     private func startAssistant() {
@@ -67,20 +93,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Published values arrive just before they change, so look again on the next pass.
         assistant.$isOpen.removeDuplicates().receive(on: DispatchQueue.main).sink { [weak self] isOpen in
             guard let self else { return }
-            panel.acceptsKeyboard = isOpen
+            // On a call, typing stays with the app in use.
+            panel.acceptsKeyboard = isOpen && !assistant.isInCall
             trackPointer()
-            if isOpen {
+            if isOpen, !assistant.isInCall {
                 panel.makeKey()
             } else {
                 releaseKeyboard()
             }
         }.store(in: &subscriptions)
+        SystemPrompt.panel = panel
+        assistant.collapse = { [weak self] in self?.collapse() }
         model.releaseKeyboard = { [weak self] in self?.releaseKeyboard() }
         model.calls.objectWillChange.receive(on: DispatchQueue.main).sink { [weak self] _ in self?.trackPointer() }.store(in: &subscriptions)
+        // Clicking into the message field takes the keyboard; just opening a chat leaves it with that chat.
+        model.$chat.map { $0 != nil }.removeDuplicates().receive(on: DispatchQueue.main).sink { [weak self] isOpen in
+            guard let self, !assistant.isOpen else { return }
+            panel.acceptsKeyboard = isOpen
+            if !isOpen { releaseKeyboard() }
+            trackPointer()
+        }.store(in: &subscriptions)
         model.$ringing.receive(on: DispatchQueue.main).sink { [weak self] _ in self?.trackPointer() }.store(in: &subscriptions)
 
         monitors += [
-            NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+            NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+                if !assistant.isOpen, event.keyCode == 53, let self, model.chat != nil { model.closeChat(); return nil }
                 guard assistant.isOpen else { return event }
                 if event.modifierFlags.contains(.command), event.charactersIgnoringModifiers == "v" {
                     let pictures = Picture.pasted()
@@ -92,9 +129,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 assistant.close()
                 return nil
             },
-            NSEvent.addGlobalMonitorForEvents(matching: .leftMouseDown) { _ in
+            NSEvent.addGlobalMonitorForEvents(matching: .leftMouseDown) { [weak self] _ in
                 // While it works in other apps, clicking there isn't a reason to stop.
                 if case .busy = assistant.phase { return }
+                if assistant.isInCall || self?.screenshots.isUnderway == true { return }
                 assistant.close()
             },
         ]
@@ -106,6 +144,49 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             assistant.draft = arguments[flag + 1]
             assistant.send()
         }
+    }
+
+    /// `origin` is where the pointer came in or went out, from the middle of the notch.
+    private func setOpen(_ isOpen: Bool, at origin: CGFloat) {
+        guard isOpen != model.isExpanded else { return }
+        opening += 1
+        let current = opening
+        model.bends = squeeze.isAvailable && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        model.setExpanded(isOpen)
+        guard model.bends else {
+            model.isSolid = false
+            model.isDrawn = isOpen
+            return
+        }
+        if isOpen {
+            let isNew = !model.isDrawn
+            // Out of sight before the open panel is put there.
+            if isNew || squeeze.isMoving { model.isSolid = true; squeeze.move(toOpen: true, at: origin) { [weak self] in self?.settle() } }
+            if isNew { model.isDrawn = true } else if !squeeze.isMoving { settle() }
+        } else {
+            // Turns dark first: glass goes black at once when it bends, and that would be a flash.
+            let wasMoving = squeeze.isMoving
+            withAnimation(.easeOut(duration: 0.07)) { model.isSolid = true }
+            DispatchQueue.main.asyncAfter(deadline: .now() + (wasMoving ? 0 : 0.075)) { [weak self] in
+                guard let self, current == opening else { return }
+                squeeze.move(toOpen: false, at: origin) { [weak self] in
+                    guard let self else { return }
+                    model.isDrawn = false
+                    // On screen before the bend is taken away.
+                    panel.contentView?.layoutSubtreeIfNeeded()
+                    CATransaction.flush()
+                }
+            }
+        }
+    }
+
+    private func settle() { withAnimation(.easeOut(duration: 0.3)) { model.isSolid = false } }
+
+    /// Closes even with the pointer still over the panel.
+    private func collapse() {
+        setOpen(false, at: 0)
+        panel.ignoresMouseEvents = true
+        startPointerTimer()
     }
 
     private func releaseKeyboard() {
@@ -159,7 +240,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if panel.ignoresMouseEvents == inside { panel.ignoresMouseEvents = !inside }
         let expanded = inside || (isPinned ?? model.isPinned)
         guard expanded != model.isExpanded else { return }
-        model.setExpanded(expanded)
+        // `isPinned` is only given when the assistant was closed on purpose.
+        if !expanded, isPinned == nil, screenshots.isUnderway { return }
+        if expanded { screenshots.begin() }
+        // Opened or closed some other way, the pointer may be anywhere, and then it's the middle.
+        let isNear = area.insetBy(dx: -80, dy: -80).contains(pointer)
+        setOpen(expanded, at: isNear ? pointer.x - frame.midX : 0)
         startPointerTimer()
     }
 

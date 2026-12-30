@@ -8,6 +8,9 @@ app=build/Notch.app
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS"
 cp "$(swift build -c release --show-bin-path)/Notch" "$app/Contents/MacOS/Notch"
+# SwiftPM marks the app as made for the oldest macOS it runs on, and macOS then gives it that version's controls.
+sdk=$(xcrun --sdk macosx --show-sdk-version)
+xcrun vtool -set-build-version macos 14.0 "$sdk" -replace -output "$app/Contents/MacOS/Notch" "$app/Contents/MacOS/Notch"
 cat > "$app/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

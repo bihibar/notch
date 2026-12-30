@@ -9,13 +9,15 @@ final class ClaudeProcess {
     private let writer = DispatchQueue(label: "claude-input")
 
     /// `onEvent` and `onExit` are called on the main queue.
-    init(executable: String, path: String, socket: String, directory: URL,
+    init(executable: String, path: String, socket: String, memory: String, directory: URL,
          onEvent: @escaping (Assistant.Event) -> Void, onExit: @escaping () -> Void) throws {
         var environment = ProcessInfo.processInfo.environment
         environment["PATH"] = path
         environment[Assistant.environmentKey] = "1"
+        // Answers sooner, and these requests don't need it.
+        environment["MAX_THINKING_TOKENS"] = "0"
         process.executableURL = URL(fileURLWithPath: executable)
-        process.arguments = try Assistant.arguments(socket: socket)
+        process.arguments = try Assistant.arguments(socket: socket, memory: memory)
         process.environment = environment
         process.currentDirectoryURL = directory
         process.standardInput = input
@@ -36,9 +38,14 @@ final class ClaudeProcess {
         try process.run()
     }
 
-    func send(_ text: String, isDictated: Bool = false, images: [Data] = []) throws {
+    func interrupt() {
+        guard process.isRunning, let line = try? Assistant.interruption(id: UUID().uuidString) else { return }
+        writer.async { [input] in try? input.fileHandleForWriting.write(contentsOf: line) }
+    }
+
+    func send(_ text: String, isDictated: Bool = false, isCall: Bool = false, images: [Data] = [], screen: String = "", window: String = "") throws {
         guard process.isRunning else { throw CocoaError(.fileWriteUnknown) }
-        let message = try Assistant.message(text, isDictated: isDictated, images: images)
+        let message = try Assistant.message(text, isDictated: isDictated, isCall: isCall, images: images, screen: screen, window: window)
         // Pictures don't fit the pipe at once, and waiting for Claude to read them would freeze the panel.
         writer.async { [input] in try? input.fileHandleForWriting.write(contentsOf: message) }
     }

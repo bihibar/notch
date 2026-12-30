@@ -16,7 +16,7 @@ struct NotchView: View {
     private static let closing = Animation.spring(duration: 0.3, bounce: 0)
 
     var body: some View {
-        let isOpen = model.isExpanded
+        let isOpen = model.isDrawn
         VStack(spacing: 0) {
             NotchBar(item: model.barItem, wingWidth: model.wingWidth)
                 .frame(width: isOpen ? Self.expandedWidth : model.collapsedSize.width, height: model.notchSize.height)
@@ -24,41 +24,44 @@ struct NotchView: View {
                 VStack(alignment: .leading, spacing: 12) {
                     UsageRow(model: model)
                     // Not stacked: while one page replaces another, the panel would be as tall as both.
-                    ZStack(alignment: .topLeading) {
+                    Frozen(!model.isExpanded) { ZStack(alignment: .topLeading) {
                         if assistant.isOpen { AskView(assistant: assistant) } else {
                             Group {
                                 switch model.page {
                                 case .home: HomeView(model: model, calls: calls)
                                 case .conductor: ConductorPage(model: model)
                                 case .settings: SettingsPage(model: model, calls: calls)
+                                case .chat: if let chat = model.chat { ChatPage(model: model, chat: chat) }
                                 }
                             }
                             // The page being left goes at once; two overlapping lists can't be read.
                             .transition(.asymmetric(insertion: .opacity, removal: .identity))
                         }
-                    }
+                    } }
+                    .equatable()
                 }
                 .padding(EdgeInsets(top: 8, leading: 18, bottom: 18, trailing: 18))
+                .glassButtons()
                 .contentShape(Rectangle())
                 .onDrop(of: [.fileURL, .image], isTargeted: nil, perform: drop)
                 .frame(width: Self.expandedWidth)
                 .fixedSize()
                 // Leaving, it's almost invisible after 0.15 s, before the shape cuts through it. The long tail is
                 // there because taking the views down costs a frame, which would show while the shape is moving.
-                .transition(.asymmetric(insertion: .opacity.animation(.easeOut(duration: 0.2).delay(0.05)),
+                .transition(model.bends ? .identity : .asymmetric(insertion: .opacity.animation(.easeOut(duration: 0.2).delay(0.05)),
                                         removal: .opacity.animation(.timingCurve(0.1, 0.9, 0.2, 1, duration: 0.45))))
             }
         }
         .onGeometryChange(for: CGSize.self) { $0.size } action: { model.panelSize = $0 }
         .clipped()
         .background {
-            NotchBackground(isOpen: isOpen, notchHeight: model.notchSize.height)
+            NotchBackground(isOpen: isOpen, isSolid: model.isSolid, notchHeight: model.notchSize.height)
                 .padding(.horizontal, -NotchShape.flare)
         }
         // The hardware it grows out of is black, so its content is always light on dark.
         .environment(\.colorScheme, .dark)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .animation(reduceMotion ? nil : isOpen ? Self.opening : Self.closing, value: isOpen)
+        .animation(reduceMotion || model.bends ? nil : isOpen ? Self.opening : Self.closing, value: isOpen)
         .animation(reduceMotion ? nil : Self.opening, value: assistant.isOpen)
         .animation(reduceMotion ? nil : .snappy(duration: 0.25), value: model.wingWidth)
         .animation(reduceMotion ? nil : .snappy(duration: 0.25), value: assistant.phase)
@@ -82,6 +85,20 @@ struct NotchView: View {
         }
         return !providers.isEmpty
     }
+}
+
+/// Holds on to what it shows, so a panel that's closing doesn't change on its way out.
+private struct Frozen<Content: View>: View, Equatable {
+    let isFrozen: Bool
+    let content: Content
+
+    init(_ isFrozen: Bool, @ViewBuilder content: () -> Content) {
+        self.isFrozen = isFrozen
+        self.content = content()
+    }
+
+    var body: some View { content }
+    static func == (old: Self, new: Self) -> Bool { new.isFrozen }
 }
 
 /// Square against the top edge with small outward curves, rounded at the bottom, like the notch itself.
@@ -112,6 +129,8 @@ private struct NotchShape: Shape {
 /// Solid black around the notch, turning into glass below it.
 private struct NotchBackground: View {
     let isOpen: Bool
+    /// While it bends, when glass can't show what's behind it.
+    let isSolid: Bool
     let notchHeight: CGFloat
     /// Keeps the glass until the shape has finished closing. Removed any earlier, it would stay behind at full size and fade.
     @State private var keepsGlass = false
@@ -125,8 +144,8 @@ private struct NotchBackground: View {
                 // Dark at the top to join the hardware. Clear enough below for the glass to bend what's behind it.
                 LinearGradient(stops: [
                     .init(color: .black, location: 0),
-                    .init(color: .black.opacity(isOpen ? 0.6 : 1), location: 0.35),
-                    .init(color: .black.opacity(isOpen ? 0.3 : 1), location: 1),
+                    .init(color: .black.opacity(isOpen && !isSolid ? 0.6 : 1), location: 0.35),
+                    .init(color: .black.opacity(isOpen && !isSolid ? 0.3 : 1), location: 1),
                 ], startPoint: .top, endPoint: .bottom)
             }
             .clipShape(shape)
@@ -232,7 +251,7 @@ struct SessionRow: View {
 }
 
 /// Each state has its own symbol, so color is never the only cue.
-private struct StateIcon: View {
+struct StateIcon: View {
     let state: AgentState
 
     var body: some View {

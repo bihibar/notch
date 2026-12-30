@@ -14,13 +14,22 @@ final class MacActions {
     init(model: AppModel) {
         self.model = model
         apps.approve = { [unowned self] in try await confirm($0, $1) }
+        apps.needs = { [unowned model] in model.assistant.needs($0) }
         apps.releaseKeyboard = { [unowned model] in model.releaseKeyboard() }
     }
+
+    func stop() { apps.stop() }
+    func reply(_ text: String, in host: SessionHost) async throws { try await apps.reply(text, in: host) }
+    func glance() async -> String { await apps.glance() }
 
     func perform(_ tool: String, _ input: ToolInput) async throws -> ToolReply {
         if tool == "see_screen" {
             model.assistant.readOutsideText()
-            do { return ToolReply("The user's screen now:", jpeg: try await Picture.screen().jpeg) } catch { throw ToolError(error.localizedDescription) }
+            do { return ToolReply("The user's screen now:", jpeg: try await Picture.screen().jpeg) } 
+            catch let error as MissingPermission {
+                model.assistant.needs(error.permission)
+                throw ToolError(error.permission.missing)
+            } catch { throw ToolError(error.localizedDescription) }
         }
         return ToolReply(try await text(tool, input))
     }
@@ -37,10 +46,27 @@ final class MacActions {
         case "open_url":
             guard let url = URL(string: try input.require("url")), let host = url.host(),
                   ["http", "https"].contains(url.scheme?.lowercased()) else { throw ToolError("That isn't a web address.") }
-            // Once web results are in the conversation, a page could be steering where this goes.
-            if model.assistant.hasOutsideText { try await confirm("Open \(host)?", "Open") }
+            // Once text by others is in the conversation, it could be steering private text into an address.
+            if model.assistant.hasOutsideText, AppRules.carriesData(url.absoluteString) { try await confirm("Open \(host)?", "Open") }
+            // A new tab where the user already is, even if another browser is the default.
+            if let browser = AppControl.browser(), let place = browser.bundleURL,
+               (try? await NSWorkspace.shared.open([url], withApplicationAt: place, configuration: .init())) != nil {
+                return "Opened in a new tab in \(browser.localizedName ?? "the browser")."
+            }
             guard NSWorkspace.shared.open(url) else { throw ToolError("The page couldn't be opened.") }
             return "Opened."
+
+        case "read_page":
+            guard let url = URL(string: try input.require("url")), let host = url.host(),
+                  ["http", "https"].contains(url.scheme?.lowercased()) else { throw ToolError("That isn't a web address.") }
+            if model.assistant.hasOutsideText, AppRules.carriesData(url.absoluteString) { try await confirm("Read \(host)?", "Read") }
+            model.assistant.readOutsideText()
+            return try await WebPage.read(url)
+
+        case "remember": return try model.memory.remember(try input.require("fact"))
+        case "forget": return try model.memory.forget(try input.require("words"))
+        case "save_note": return try model.memory.note(try input.require("text"), title: input.string("title"))
+        case "find_notes": return model.memory.findNotes(input.string("query"))
 
         case "set_timer":
             guard let seconds = input.integer("seconds"), (1...86_400).contains(seconds) else {
@@ -54,7 +80,7 @@ final class MacActions {
             return count == 0 ? "No matching timers." : "Cancelled \(count)."
 
         case "create_reminder":
-            guard try await events.requestFullAccessToReminders() else { throw ToolError(Self.noAccess("Reminders")) }
+            guard try await SystemPrompt.allowing({ try await events.requestFullAccessToReminders() }) else { throw ToolError(Self.noAccess("Reminders")) }
             let reminder = EKReminder(eventStore: events)
             reminder.title = try input.require("title")
             reminder.calendar = events.defaultCalendarForNewReminders()
@@ -67,7 +93,7 @@ final class MacActions {
             return "Added to \(reminder.calendar?.title ?? "Reminders")."
 
         case "list_events":
-            guard try await events.requestFullAccessToEvents() else { throw ToolError(Self.noAccess("Calendars")) }
+            guard try await SystemPrompt.allowing({ try await events.requestFullAccessToEvents() }) else { throw ToolError(Self.noAccess("Calendars")) }
             let start = try input.requireDate("start"), end = try input.requireDate("end")
             guard start < end else { throw ToolError("The end must be after the start.") }
             let found = events.events(matching: events.predicateForEvents(withStart: start, end: end, calendars: nil))
@@ -82,7 +108,7 @@ final class MacActions {
             }.joined(separator: "\n")
 
         case "create_event":
-            guard try await events.requestFullAccessToEvents() else { throw ToolError(Self.noAccess("Calendars")) }
+            guard try await SystemPrompt.allowing({ try await events.requestFullAccessToEvents() }) else { throw ToolError(Self.noAccess("Calendars")) }
             let event = EKEvent(eventStore: events)
             event.title = try input.require("title")
             event.startDate = try input.requireDate("start")
@@ -110,7 +136,7 @@ final class MacActions {
         case "run_shortcut":
             let name = try input.require("name")
             guard await shortcuts().contains(name) else { throw ToolError("There's no shortcut called \(name).") }
-            try await confirm("Run the shortcut “\(name)”?", "Run")
+            if input.bool("critical") || AppRules.isCritical(label: name) { try await confirm("Run the shortcut “\(name)”?", "Run") }
             let result = await Command.run("/usr/bin/shortcuts", ["run", name], timeout: 60)
             guard result.ok else { throw ToolError("The shortcut failed. \(result.output.prefix(300))") }
             return result.output.isEmpty ? "Done." : String(result.output.prefix(2000))
@@ -119,9 +145,13 @@ final class MacActions {
             model.assistant.readOutsideText()
             return try await apps.look(try input.require("app"))
 
+        case "app_message":
+            model.assistant.readOutsideText()
+            return try await apps.message(try input.require("text"), to: try input.require("person"), in: try input.require("app"))
+
         case "app_do":
             model.assistant.readOutsideText()
-            return try await apps.perform(try AppStep.parse(try input.require("steps")), in: try input.require("app"))
+            return try await apps.perform(try AppStep.parse(try input.require("steps")), in: try input.require("app"), isFlagged: input.bool("critical"))
 
         case "find_files":
             let query = try input.require("query").trimmingCharacters(in: CharacterSet(charactersIn: "- "))
@@ -197,7 +227,7 @@ final class MacActions {
     }
 
     private func confirm(_ question: String, _ button: String) async throws {
-        guard await model.assistant.confirm(question, button: button) else { throw ToolError("The user said no.") }
+        guard await model.assistant.confirm(question, button: button) else { throw ToolError(ToolError.declined) }
     }
 
     private func shortcuts() async -> [String] {
@@ -215,7 +245,7 @@ final class MacActions {
 
         // Built only from the fixed words above.
         if !command.isEmpty {
-            let result = await Command.run("/usr/bin/osascript", ["-e", "tell application \"\(player)\" to \(command)"])
+            let result = await SystemPrompt.allowing(after: 1) { await Command.run("/usr/bin/osascript", ["-e", "tell application \"\(player)\" to \(command)"]) }
             guard result.ok else {
                 throw ToolError("\(player) didn't respond. Notch may need permission in System Settings > Privacy & Security > Automation.")
             }

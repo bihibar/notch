@@ -124,23 +124,35 @@ final class CallAndConductorTests: XCTestCase {
         }
     }
 
-    func testSendingNeedsApproval() {
-        func asks(_ key: String, _ role: String, _ label: String, _ modifiers: Set<String> = [], subrole: String = "") -> Bool {
-            AppRules.needsApproval(key: key, modifiers: modifiers, role: role, subrole: subrole, label: label)
+    func testOnlyCriticalStepsNeedApproval() {
+        func asks(_ key: String, _ role: String, _ label: String, _ modifiers: Set<String> = [], subrole: String = "", draft: String = "",
+                  flagged: Bool = false) -> Bool {
+            AppRules.needsApproval(key: key, modifiers: modifiers, role: role, subrole: subrole, label: label, draft: draft, isFlagged: flagged)
         }
-        XCTAssertTrue(asks("return", "AXTextArea", "Message to Rowan"))
-        XCTAssertTrue(asks("return", "AXTextArea", "Message or search"))
-        XCTAssertTrue(asks("return", "", ""))
-        XCTAssertTrue(asks("enter", "AXTextField", "Chat"))
-        XCTAssertTrue(asks("return", "AXTextArea", "Message", ["command"]))
-        XCTAssertTrue(asks("space", "AXButton", "Send"))
-        XCTAssertTrue(asks("v", "AXTextArea", "Message", ["command"]))
-        XCTAssertTrue(asks("return", "AXTextField", "Address and search bar"))
-        XCTAssertFalse(asks("return", "AXComboBox", "Search"))
+        // Ordinary messages just go.
+        XCTAssertFalse(asks("return", "AXTextArea", "Message to Rowan", draft: "this is a test"))
+        XCTAssertFalse(asks("return", "AXTextArea", "Message", draft: "please delete the old build"))
+        XCTAssertFalse(AppRules.needsApproval(pressing: "Send now", draft: "see you at 5"))
+        XCTAssertFalse(asks("return", "", " "))
+        XCTAssertFalse(asks("return", "AXTextField", "Address and search bar", draft: "example.com"))
+        XCTAssertFalse(asks("return", "AXComboBox", "Search", draft: "resignation letter"))
         XCTAssertFalse(asks("return", "AXTextField", "", subrole: "AXSearchField"))
-        XCTAssertFalse(asks("k", "AXTextArea", "Message", ["command"]))
-        XCTAssertTrue(AppRules.needsApproval(pressing: "Send now"))
-        XCTAssertTrue(AppRules.needsApproval(pressing: "Delete message…"))
+        XCTAssertFalse(asks("delete", "AXTextArea", "Message"))
+        // Critical ones are asked about, however they're sent.
+        for draft in ["Hi, I’m resigning from my role", "I quit", "here is my two weeks' notice", "the password is hunter2"] {
+            XCTAssertTrue(asks("return", "AXTextArea", "Message", draft: draft), draft)
+            XCTAssertTrue(asks("return", "AXTextArea", "Message", ["command"], draft: draft), draft)
+            XCTAssertTrue(asks("space", "AXButton", "Send", draft: draft), draft)
+            XCTAssertTrue(AppRules.needsApproval(pressing: "Send now", draft: draft), draft)
+        }
+        XCTAssertTrue(asks("return", "AXTextArea", "Message", draft: "hello", flagged: true))
+        XCTAssertTrue(asks("return", "AXWindow", " Delete"))
+        XCTAssertTrue(asks("delete", "AXTextArea", "Message", ["command"]))
+        XCTAssertTrue(asks("delete", "AXRow", "Invoice"))
+        XCTAssertTrue(asks("return", "AXTextField", "Address and search bar", draft: "example.com/?q=private"))
+        for label in ["Delete message…", "Place order", "Pay now", "Leave channel", "Move to Trash"] {
+            XCTAssertTrue(AppRules.needsApproval(pressing: label), label)
+        }
         XCTAssertFalse(AppRules.needsApproval(pressing: "Rowan, direct message"))
         XCTAssertTrue(AppRules.isOffLimits("com.apple.Terminal"))
         XCTAssertTrue(AppRules.isOffLimits("com.apple.systempreferences"))

@@ -198,7 +198,12 @@ final class Listener {
 }
 
 /// Reads replies aloud, sentence by sentence as they arrive.
-final class Speaker {
+final class Speaker: NSObject, AVSpeechSynthesizerDelegate {
+    /// Everything said since the last `stop`, to tell it from the user's voice.
+    private(set) var said = ""
+    private(set) var waiting = 0
+    var onQuiet: () -> Void = {}
+    var isSpeaking: Bool { waiting > 0 }
     private var synthesizer: AVSpeechSynthesizer?
     private var chunker = SentenceChunker()
 
@@ -206,6 +211,8 @@ final class Speaker {
     func finish() { chunker.finish().map(speak) }
     func stop() {
         chunker = SentenceChunker()
+        said = ""
+        waiting = 0
         synthesizer?.stopSpeaking(at: .immediate)
     }
 
@@ -215,6 +222,17 @@ final class Speaker {
         utterance.prefersAssistiveTechnologySettings = true
         let synthesizer = synthesizer ?? AVSpeechSynthesizer()
         self.synthesizer = synthesizer
+        synthesizer.delegate = self
+        said += " " + sentence
+        waiting += 1
         synthesizer.speak(utterance)
+    }
+
+    func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) {
+        DispatchQueue.main.async { [self] in
+            guard waiting > 0 else { return }
+            waiting -= 1
+            if waiting == 0 { onQuiet() }
+        }
     }
 }

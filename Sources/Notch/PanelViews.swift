@@ -63,7 +63,7 @@ struct HomeView: View {
                 HStack {
                     Label("\(timer.label) is done", systemImage: "bell.fill").font(.headline)
                     Spacer()
-                    Button("Stop") { model.dismissRinging() }.buttonStyle(.borderedProminent)
+                    Button("Stop") { model.dismissRinging() }.prominentGlassButton()
                 }
             }
             CallSection(calls: calls)
@@ -75,13 +75,9 @@ struct HomeView: View {
             if !sessions.isEmpty {
                 VStack(alignment: .leading, spacing: 10) {
                     ForEach(sessions.prefix(4)) { session in
-                        if let workspace = model.workspace(of: session) {
-                            Button { model.open(workspace) } label: { SessionRow(session: session).contentShape(Rectangle()) }
-                                .buttonStyle(.plain)
-                                .help("Open in Conductor")
-                        } else {
-                            SessionRow(session: session)
-                        }
+                        Button { model.openChat(session) } label: { SessionRow(session: session).contentShape(Rectangle()) }
+                            .buttonStyle(.plain)
+                            .help("Open its chat")
                     }
                     if sessions.count > 4 { Text("\(sessions.count - 4) more").font(.caption).foregroundStyle(.secondary) }
                 }
@@ -126,7 +122,7 @@ private struct CallSection: View {
                         Label("On a call in \(app)", systemImage: "phone.fill").font(.headline)
                         Spacer()
                         if calls.isAsking { Button("Not now") { calls.decline() } }
-                        Button("Transcribe") { calls.transcribe() }.buttonStyle(.borderedProminent)
+                        Button("Transcribe") { calls.transcribe() }.prominentGlassButton()
                     }
                     if calls.isAsking {
                         Text("Let the others know first. Some places require everyone's consent.").font(.caption).foregroundStyle(.secondary)
@@ -258,6 +254,52 @@ private struct WorkspaceRow: View {
     }
 }
 
+/// One running session: its chat has been opened in its own app, and a message can go there from here.
+struct ChatPage: View {
+    @ObservedObject var model: AppModel
+    let chat: AppModel.Chat
+
+    var body: some View {
+        // Its state keeps changing while the page is open.
+        let session = model.allSessions.first { $0.id == chat.session.id } ?? chat.session
+        VStack(alignment: .leading, spacing: 12) {
+            PageHeader(title: session.name) { model.closeChat() }
+            HStack(spacing: 10) {
+                StateIcon(state: session.state).frame(width: 20)
+                Text(session.detail).foregroundStyle(.secondary).lineLimit(2)
+            }
+            .font(.callout)
+            if chat.host?.takesMessages == true {
+                HStack(spacing: 6) {
+                    TextField("Message \(session.name)", text: $model.reply, axis: .vertical)
+                        .lineLimit(1...4)
+                        .textFieldStyle(.plain)
+                        .onSubmit { model.sendReply() }
+                        .disabled(chat.state == .sending)
+                        .padding(.leading, 10)
+                    CircleButton("Send", symbol: "arrow.up", isProminent: !model.reply.isEmpty) { model.sendReply() }
+                        .disabled(model.reply.isEmpty || chat.state == .sending)
+                }
+                .padding(5)
+                .glassSurface(RoundedRectangle(cornerRadius: 20, style: .continuous))
+            }
+            Text(note).font(.caption).foregroundStyle(isFailed ? AnyShapeStyle(.orange) : AnyShapeStyle(.secondary)).fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private var isFailed: Bool { if case .failed = chat.state { return true } else { return false } }
+
+    private var note: String {
+        guard let host = chat.host else { return "Looking for its chat" }
+        switch chat.state {
+        case .ready: return host.takesMessages ? "Open in \(host.name). Messages go to that chat." : "Open in \(host.name)."
+        case .sending: return "Sending to \(host.name)"
+        case .sent: return "Sent."
+        case .failed(let reason): return reason
+        }
+    }
+}
+
 struct SettingsPage: View {
     @ObservedObject var model: AppModel
     @ObservedObject var calls: CallsModel
@@ -277,9 +319,13 @@ struct SettingsPage: View {
                 opensAtLogin = SMAppService.mainApp.status == .enabled
             }))
             HStack {
-                Button("Show call notes") {
+                Button("Call notes") {
                     try? FileManager.default.createDirectory(at: calls.directory, withIntermediateDirectories: true)
                     NSWorkspace.shared.open(calls.directory)
+                }
+                Button("Memory") {
+                    _ = try? FileManager.default.createDirectory(at: model.memory.directory, withIntermediateDirectories: true)
+                    model.memory.showInFinder()
                 }
                 Spacer()
                 Button("Quit Notch") { NSApp.terminate(nil) }
@@ -296,7 +342,6 @@ struct SettingsPage: View {
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .toggleStyle(.switch)
-        .controlSize(.small)
     }
 }
 

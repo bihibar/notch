@@ -1,0 +1,56 @@
+import Foundation
+
+/// Decisions for talking back and forth, kept apart from the audio so they can be tested.
+public enum LiveTalk {
+    /// How long a pause means the user is done. Short for something that's clearly complete, longer mid-thought.
+    public static func pause(after text: String) -> Double {
+        let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if isStop(text) || isGoodbye(text) || answer(text) != nil { return 0.3 }
+        let last = words(text).last ?? ""
+        // More is coming after words like these, whatever the punctuation says.
+        if ["and", "or", "but", "so", "to", "the", "a", "an", "in", "on", "with", "for", "saying", "that", "um", "uh", "like", "because", "of", "my"].contains(last) { return 1.5 }
+        // A message's text could go on, so those get a little longer than "open Slack".
+        if let command = QuickCommand.parse(text) { return command.tool == "app_message" ? 0.8 : 0.35 }
+        return ".?!".contains(text.last ?? " ") ? 0.5 : 0.9
+    }
+
+    public static func words(_ text: String) -> [String] {
+        text.lowercased().replacingOccurrences(of: "’", with: "'").split { !$0.isLetter && !$0.isNumber && $0 != "'" }.map(String.init)
+    }
+
+    /// Without headphones the microphone also hears the reply. Drops what matches it, and returns what the user said on top.
+    public static func removingEcho(_ heard: String, of spoken: String) -> String {
+        let said = words(spoken)
+        guard !said.isEmpty else { return heard }
+        let pairs = Set(zip(said, said.dropFirst()).map { "\($0) \($1)" }), known = Set(said)
+        let parts = heard.split(whereSeparator: \.isWhitespace).map(String.init), plain = parts.map { words($0).joined(separator: " ") }
+        let isEcho = plain.indices.map { i -> Bool in
+            let next = i + 1 < plain.count && pairs.contains("\(plain[i]) \(plain[i + 1])")
+            let previous = i > 0 && pairs.contains("\(plain[i - 1]) \(plain[i])")
+            return plain[i].isEmpty || next || previous || (plain.count == 1 && known.contains(plain[i]))
+        }
+        let kept = zip(parts, isEcho).filter { !$1 }.map(\.0)
+        // Misheard echo leaves a stray word or two.
+        let share = Double(kept.count) / Double(max(1, parts.count))
+        return share < 0.34 && !isStop(kept.joined(separator: " ")) ? "" : kept.joined(separator: " ")
+    }
+
+    private static func phrase(_ text: String) -> String { words(text).joined(separator: " ") }
+
+    public static func isStop(_ text: String) -> Bool {
+        ["stop", "stop it", "stop that", "cancel", "cancel that", "never mind", "nevermind", "wait stop", "no stop", "hold on", "shut up", "be quiet", "quiet"].contains(phrase(text))
+    }
+
+    public static func isGoodbye(_ text: String) -> Bool {
+        ["bye", "goodbye", "bye bye", "okay bye", "ok bye", "thanks bye", "thank you bye", "that's all", "that's all thanks", "that's it thanks", "hang up", "end call", "end the call"].contains(phrase(text))
+    }
+
+    /// A clear yes or no to a question, and only when that's all that was said.
+    public static func answer(_ text: String) -> Bool? {
+        switch phrase(text) {
+        case "yes", "yeah", "yep", "yes please", "yes send it", "send it", "yes do it", "do it", "go ahead", "yes go ahead", "confirm": return true
+        case "no", "nope", "no thanks", "no don't", "don't", "don't send it", "don't do it", "cancel", "stop", "never mind", "nevermind": return false
+        default: return nil
+        }
+    }
+}

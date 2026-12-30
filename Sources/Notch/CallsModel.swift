@@ -75,7 +75,7 @@ final class CallsModel: ObservableObject {
         let bundle = bundle
         let add: (CallTranscript.Line) -> Void = { [weak self] in self?.transcript?.add($0) }
         Task {
-            guard await Listener.requestAccess() else { problem = Listener.Failure.notAllowed.errorDescription; return }
+            guard await SystemPrompt.allowing({ await Listener.requestAccess() }) else { problem = Listener.Failure.notAllowed.errorDescription; return }
             guard let locale = await SpeechStream.readyLocale() else { problem = "Speech recognition isn't available for your language."; return }
             guard phase == .detected(app: app) else { return }
             let recorder = CallRecorder(app: bundle, locale: locale, words: words(), onLine: add)

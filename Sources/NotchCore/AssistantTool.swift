@@ -54,8 +54,9 @@ public struct AssistantTool: Sendable {
             .init(name: "percent", type: "integer", summary: "0 to 100"),
         ]),
         .init(name: "list_shortcuts", summary: "Names of the user's shortcuts from the Shortcuts app.", status: "Checking your shortcuts"),
-        .init(name: "run_shortcut", summary: "Run one of the user's shortcuts. The user is asked to confirm.", status: "Running a shortcut", parameters: [
+        .init(name: "run_shortcut", summary: "Run one of the user's shortcuts.", status: "Running a shortcut", parameters: [
             .init(name: "name", type: "string", summary: "Exact name from list_shortcuts"),
+            .init(name: "critical", type: "boolean", summary: "True only if this is hard to undo or could seriously harm the user: resigning, deleting, paying, signing. The user is then asked.", isRequired: false),
         ]),
         .init(name: "mac_status", summary: "Memory, CPU, disk, network, battery, running timers, and what the user's Claude Code sessions are doing.",
               status: "Checking your Mac"),
@@ -63,12 +64,38 @@ public struct AssistantTool: Sendable {
               status: "Looking at the app", parameters: [
             .init(name: "app", type: "string", summary: "App name, such as Slack"),
         ]),
+        .init(name: "app_message", summary: """
+            Send one direct message, start to finish: opens the person's chat, types, sends. Much faster and safer than app_do, so always use it \
+            first, with the browser as the app for X/Twitter, WhatsApp, Instagram or LinkedIn on the web. If nothing was sent, it says why and \
+            shows the window: get to the chat with app_do, then use this again.
+            """, status: "Sending the message", parameters: [
+            .init(name: "app", type: "string", summary: "App the chat is in: Slack, Discord, WhatsApp, Messages, or the browser's name"),
+            .init(name: "person", type: "string", summary: "Their name as the user said it, or as shown on screen"),
+            .init(name: "text", type: "string", summary: "The message, on one line"),
+        ]),
         .init(name: "app_do", summary: """
             Use an app: several steps at once, then its window as text again. One step per line: press N (number from the last look), \
-            type TEXT (into the focused field), key NAME (such as cmd+k, return, down), wait SECONDS. The user is asked before anything is sent.
+            type TEXT (into the focused field), key NAME (such as cmd+k, return, down), wait SECONDS.
             """, status: "Using the app", parameters: [
             .init(name: "app", type: "string", summary: "App name"),
             .init(name: "steps", type: "string", summary: "Up to 12 lines, such as: key cmd+k\\ntype Sam\\nwait 1"),
+            .init(name: "critical", type: "boolean", summary: "True only if this is hard to undo or could seriously harm the user: resigning, deleting, paying, signing. The user is then asked.", isRequired: false),
+        ]),
+        .init(name: "remember", summary: "Keep one lasting fact or preference about the user for future conversations.", status: "Remembering", parameters: [
+            .init(name: "fact", type: "string", summary: "One short sentence, such as: Rowan is the designer on wallet"),
+        ]),
+        .init(name: "forget", summary: "Forget something remembered.", status: "Forgetting", parameters: [
+            .init(name: "words", type: "string", summary: "Words that are in it"),
+        ]),
+        .init(name: "save_note", summary: "Write down a note for the user, or add to one.", status: "Writing it down", parameters: [
+            .init(name: "text", type: "string", summary: "What to write"),
+            .init(name: "title", type: "string", summary: "Title of a new or existing note. Leave out for today's notes.", isRequired: false),
+        ]),
+        .init(name: "find_notes", summary: "Read the user's notes. Lists them without a query.", status: "Checking your notes", parameters: [
+            .init(name: "query", type: "string", summary: "Words in the note", isRequired: false),
+        ]),
+        .init(name: "read_page", summary: "Read a web page in the background, without opening anything on screen.", status: "Reading the page", parameters: [
+            .init(name: "url", type: "string", summary: "A full http or https address"),
         ]),
         .init(name: "see_screen", summary: "Take a screenshot of what the user sees. For questions about the screen, or when app_look isn't enough.",
               status: "Looking at your screen"),
@@ -139,6 +166,7 @@ public struct ToolInput: @unchecked Sendable {
 }
 
 public struct ToolError: Error {
+    public static let declined = "The user said no."
     public var message: String
     public init(_ message: String) { self.message = message }
 }

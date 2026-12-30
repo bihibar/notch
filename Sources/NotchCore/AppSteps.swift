@@ -38,7 +38,7 @@ public enum AppStep: Equatable, Sendable {
     }
 }
 
-/// Rules for using other apps. When unsure, the user is asked.
+/// Rules for using other apps. What the user asks for is simply done, unless it's critical: hard to undo, costly, or life-changing.
 public enum AppRules {
     /// Places where a few keystrokes could run anything, reveal secrets or approve things in the user's name.
     public static func isOffLimits(_ bundle: String) -> Bool {
@@ -49,34 +49,65 @@ public enum AppRules {
             .contains { bundle.lowercased().hasPrefix($0.lowercased()) }
     }
 
-    /// Pressing something with this label could send, spend, delete or agree to something.
-    public static func needsApproval(pressing label: String) -> Bool {
-        let words = Set(label.lowercased().split { !$0.isLetter }.map(String.init))
-        return !words.isDisjoint(with: [
-            "send", "post", "publish", "submit", "share", "reply", "tweet", "comment", "invite", "call", "join", "delete", "remove", "trash",
-            "erase", "discard", "clear", "archive", "leave", "buy", "pay", "purchase", "order", "checkout", "subscribe", "transfer",
-            "donate", "book", "confirm", "accept", "agree", "allow", "approve", "authorize", "grant", "install", "run", "merge", "deploy",
-            "sign", "log", "logout", "yes", "ok", "continue", "done", "save", "create", "apply",
+    private static func words(_ text: String) -> Set<String> { Set(text.lowercased().split { !$0.isLetter }.map(String.init)) }
+
+    /// Pressing something with this label could lose, spend or commit to something.
+    public static func isCritical(label: String) -> Bool {
+        !words(label).isDisjoint(with: [
+            "delete", "remove", "trash", "erase", "discard", "clear", "wipe", "reset", "uninstall", "deactivate", "revoke", "leave", "resign",
+            "buy", "pay", "purchase", "order", "checkout", "subscribe", "transfer", "donate", "book", "sign", "agree", "accept",
+            "allow", "approve", "authorize", "grant", "install", "merge", "deploy", "publish", "confirm",
         ])
+    }
+
+    /// A message with consequences well beyond the conversation, such as resigning, or one that gives away a secret.
+    public static func isCritical(text: String) -> Bool {
+        let text = text.lowercased().replacingOccurrences(of: "’", with: "'")
+        return text.range(of: #"\b(resign(ing|ed|ation)?|i quit|i'?m quitting|quit(ting)? (my|the|this) (job|company|team)|(two|2)[ -]weeks?'? notice|"#
+            + #"notice period|step(ping)? down|my last day|you'?re fired|let(ting)? you go|break(ing)? up with|divorce|"#
+            + #"password|passcode|pin code|cvv|card number|account number|social security|ssn|api key|secret key)\b"#, options: .regularExpression) != nil
+    }
+
+    public static func isSecret(_ text: String) -> Bool {
+        text.lowercased().range(of: #"\b(password|passcode|pin code|cvv|card number|social security|ssn|api key|secret key)\b|\b(\d[ -]?){13,19}\b"#, options: .regularExpression) != nil
+    }
+
+    /// A web address carrying something along, which could be private text on its way to whoever runs the site.
+    public static func carriesData(_ address: String) -> Bool { address.contains("?") && address.contains("=") }
+
+    /// Whether pressing this sends or submits what was written.
+    static func commits(label: String) -> Bool {
+        !words(label).isDisjoint(with: ["send", "post", "submit", "share", "reply", "tweet", "comment", "invite", "yes", "ok", "continue", "done", "save", "create", "apply"])
+    }
+
+    /// `draft` is what's been written so far. `isFlagged` is the assistant's own judgment that this is critical.
+    public static func needsApproval(pressing label: String, draft: String = "", isFlagged: Bool = false) -> Bool {
+        isCritical(label: label) || commits(label: label) && (isFlagged || isCritical(text: draft))
     }
 
     /// Return in a search box only looks something up. Anywhere else it may send. An address bar doesn't count: a web address can
     /// carry private text to whoever runs the site.
     public static func isSearch(role: String, subrole: String, label: String) -> Bool {
         if subrole == "AXSearchField" { return true }
-        let words = Set(label.lowercased().split { !$0.isLetter }.map(String.init))
-        return ["AXTextField", "AXComboBox", "AXTextArea"].contains(role)
+        let words = words(label)
+        return fields.contains(role)
             && !words.isDisjoint(with: ["search", "find", "filter", "jump", "switcher"]) && words.isDisjoint(with: ["message", "reply", "address", "url", "location"])
     }
 
-    /// Whether a key could set something off. Buttons in focus are pressed by Space and Return.
-    public static func needsApproval(key: String, modifiers: Set<String>, role: String, subrole: String, label: String) -> Bool {
+    private static let fields = ["AXTextField", "AXComboBox", "AXTextArea"]
+
+    /// Buttons in focus are pressed by Space and Return. For Return outside a field, `label` is the window's default button.
+    public static func needsApproval(key: String, modifiers: Set<String>, role: String, subrole: String, label: String,
+                                     draft: String = "", isFlagged: Bool = false) -> Bool {
+        let isField = fields.contains(role)
         switch key {
-        case "return", "enter": return !isSearch(role: role, subrole: subrole, label: label)
-        case "space": return !["AXTextField", "AXComboBox", "AXTextArea"].contains(role)
-        case "delete": return modifiers.contains("command") || !["AXTextField", "AXComboBox", "AXTextArea"].contains(role)
-        // Pasting could put a private clipboard somewhere, or a line break that sends.
-        case "v": return modifiers.contains("command")
+        case "return", "enter":
+            if isSearch(role: role, subrole: subrole, label: label) { return false }
+            let isAddress = !words(label).isDisjoint(with: ["address", "url", "location"])
+            return isFlagged || isCritical(text: draft) || !isField && isCritical(label: label) || isAddress && carriesData(draft)
+        case "space": return !isField && needsApproval(pressing: label, draft: draft, isFlagged: isFlagged)
+        // Outside a field, this deletes the selected thing itself.
+        case "delete": return modifiers.contains("command") || !isField
         default: return false
         }
     }

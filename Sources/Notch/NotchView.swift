@@ -125,7 +125,7 @@ private struct TimerRow: View {
             Image(systemName: "timer").foregroundStyle(.orange).frame(width: 20).accessibilityHidden(true)
             Text(timer.label).font(.headline).lineLimit(1)
             Spacer()
-            TimelineView(.periodic(from: .now, by: 1)) { context in
+            TimelineView(.periodic(from: timer.end, by: 1)) { context in
                 Text(timer.remaining(at: context.date)).monospacedDigit().foregroundStyle(.secondary)
             }
             Button { cancel(timer) } label: { Image(systemName: "xmark.circle.fill") }

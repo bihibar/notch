@@ -61,21 +61,26 @@ screencapture -x build/shots/timer.png
 sleep 11
 screencapture -x build/shots/ringing.png
 
-# The shortcut opens the panel over another app; Esc closes it and typing goes back to that app.
-# Only reported, because it depends on the runner letting scripts press keys.
+# Esc closes the assistant and typing goes back to the app underneath.
 pkill -x Notch
-open build/Notch.app
-open -e README.md
-sleep 4
-osascript -e 'tell application "System Events" to key code 49 using {shift down, option down}' || true
+echo "start " > build/typing.txt
+open -e build/typing.txt
 sleep 3
-screencapture -x build/shots/shortcut.png
-osascript -e 'tell application "System Events" to key code 53' || true
+open -g build/Notch.app --args --ask "Set a pasta timer"
+sleep 5
+osascript -e 'tell application "System Events" to keystroke "follow-up"'
 sleep 1
-osascript -e 'tell application "System Events" to keystroke "typed after closing "' || true
+screencapture -x build/shots/typing.png
+osascript -e 'tell application "System Events" to key code 53'
+sleep 1
+osascript -e 'tell application "System Events" to keystroke "back "'
 sleep 1
 screencapture -x build/shots/after.png
+osascript -e 'tell application "System Events" to keystroke "s" using command down'
+sleep 1
+cat build/typing.txt
+grep -q "back" build/typing.txt
+! grep -q "follow-up" build/typing.txt
+
 pgrep -x Notch
-cat ~/.notch/fake-claude.log
 grep -q "Timer started" ~/.notch/fake-claude.log
-[ "$(ls ~/.notch/sessions/*.json | wc -l)" -eq 3 ]

@@ -13,6 +13,22 @@ send '{"session_id":"c","cwd":"/x/api","hook_event_name":"Stop"}'
 ls ~/.notch/sessions
 [ "$(ls ~/.notch/sessions/*.json | wc -l)" -eq 3 ]
 
+# A light, busy wallpaper makes the shape and the glass visible.
+swift - <<'SWIFT'
+import AppKit
+let size = NSSize(width: 1024, height: 768)
+let image = NSImage(size: size, flipped: false) { rect in
+    NSGradient(colors: [.systemTeal, .systemYellow, .systemPink])!.draw(in: rect, angle: 35)
+    NSColor.white.setFill()
+    for x in stride(from: 0, to: 1024, by: 64) { NSRect(x: x, y: 0, width: 12, height: 768).fill() }
+    return true
+}
+let url = URL(fileURLWithPath: "build/wallpaper.png").absoluteURL
+try NSBitmapImageRep(data: image.tiffRepresentation!)!.representation(using: .png, properties: [:])!.write(to: url)
+try NSWorkspace.shared.setDesktopImageURL(url, for: NSScreen.main!, options: [:])
+RunLoop.main.run(until: Date(timeIntervalSinceNow: 2))
+SWIFT
+
 open build/Notch.app
 sleep 5
 screencapture -x build/shots/closed.png

@@ -23,6 +23,11 @@ final class AppModel: ObservableObject {
     /// Sessions worth showing beside the notch.
     var activeSessions: [AgentSession] { sessions.filter { $0.state != .idle } }
 
+    /// The notch plus room for status on both sides when there is any.
+    var collapsedSize: CGSize {
+        CGSize(width: notchSize.width + (activeSessions.isEmpty ? 0 : NotchView.wingWidth * 2), height: notchSize.height)
+    }
+
     func start() {
         isConnected = installer.isInstalled
         try? store.prepare()

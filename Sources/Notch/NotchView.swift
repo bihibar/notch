@@ -1,44 +1,96 @@
 import NotchCore
 import SwiftUI
 
+/// One shape that hangs from the top of the screen: the notch, which grows to hold the details.
 struct NotchView: View {
-    static let gap: CGFloat = 8
+    static let expandedWidth: CGFloat = 380
+    static let wingWidth: CGFloat = 36
 
     @ObservedObject var model: AppModel
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        VStack(spacing: Self.gap) {
-            NotchBar(sessions: model.activeSessions, notch: model.notchSize)
-            if model.isExpanded {
+        let isOpen = model.isExpanded
+        VStack(spacing: 0) {
+            NotchBar(sessions: model.activeSessions)
+                .frame(width: isOpen ? Self.expandedWidth : model.collapsedSize.width, height: model.notchSize.height)
+            if isOpen {
                 DetailPanel(model: model)
-                    .onGeometryChange(for: CGSize.self) { $0.size } action: { model.panelSize = $0 }
-                    .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.92, anchor: .top)))
+                    .frame(width: Self.expandedWidth)
+                    .fixedSize()
+                    .transition(.opacity)
             }
         }
+        .onGeometryChange(for: CGSize.self) { $0.size } action: { model.panelSize = $0 }
+        .clipped()
+        .background {
+            NotchBackground(isOpen: isOpen, notchHeight: model.notchSize.height)
+                .padding(.horizontal, -NotchShape.flare)
+        }
+        // The hardware it grows out of is black, so its content is always light on dark.
+        .environment(\.colorScheme, .dark)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .animation(reduceMotion ? .easeOut(duration: 0.15) : .snappy(duration: 0.25), value: model.isExpanded)
+        .animation(reduceMotion ? nil : .spring(duration: 0.38, bounce: 0.18), value: isOpen)
         .animation(reduceMotion ? nil : .snappy(duration: 0.25), value: model.activeSessions.isEmpty)
     }
 }
 
-/// Black, so it reads as part of the hardware. Widens to show status when an agent is active.
+/// Square against the top edge with small outward curves, rounded at the bottom, like the notch itself.
+private struct NotchShape: Shape {
+    static let flare: CGFloat = 8
+    var bottomRadius: CGFloat
+
+    var animatableData: CGFloat {
+        get { bottomRadius }
+        set { bottomRadius = newValue }
+    }
+
+    func path(in rect: CGRect) -> Path {
+        let flare = Self.flare, left = rect.minX + flare, right = rect.maxX - flare
+        let radius = max(0, min(bottomRadius, rect.height - flare, (right - left) / 2))
+        var path = Path()
+        path.move(to: CGPoint(x: rect.minX, y: rect.minY))
+        path.addLine(to: CGPoint(x: rect.maxX, y: rect.minY))
+        path.addArc(tangent1End: CGPoint(x: right, y: rect.minY), tangent2End: CGPoint(x: right, y: rect.maxY), radius: flare)
+        path.addArc(tangent1End: CGPoint(x: right, y: rect.maxY), tangent2End: CGPoint(x: left, y: rect.maxY), radius: radius)
+        path.addArc(tangent1End: CGPoint(x: left, y: rect.maxY), tangent2End: CGPoint(x: left, y: rect.minY), radius: radius)
+        path.addArc(tangent1End: CGPoint(x: left, y: rect.minY), tangent2End: CGPoint(x: rect.minX, y: rect.minY), radius: flare)
+        path.closeSubpath()
+        return path
+    }
+}
+
+/// Solid black around the notch, turning into dark glass below it.
+private struct NotchBackground: View {
+    let isOpen: Bool
+    let notchHeight: CGFloat
+
+    var body: some View {
+        let shape = NotchShape(bottomRadius: isOpen ? 28 : 10)
+        ZStack {
+            if isOpen { Color.clear.glass(in: shape) }
+            VStack(spacing: 0) {
+                Color.black.frame(height: notchHeight)
+                LinearGradient(colors: [.black, .black.opacity(isOpen ? 0.5 : 1)], startPoint: .top, endPoint: .bottom)
+            }
+            .clipShape(shape)
+        }
+    }
+}
+
+/// Status on either side of the notch, shown when an agent is active.
 private struct NotchBar: View {
     let sessions: [AgentSession]
-    let notch: CGSize
 
     var body: some View {
         HStack(spacing: 0) {
             if let first = sessions.first {
-                StateIcon(state: first.state).frame(width: 36)
+                StateIcon(state: first.state).frame(width: NotchView.wingWidth)
                 Spacer(minLength: 0)
-                Text("\(sessions.count)").monospacedDigit().foregroundStyle(.secondary).frame(width: 36)
+                Text("\(sessions.count)").monospacedDigit().foregroundStyle(.secondary).frame(width: NotchView.wingWidth)
             }
         }
         .font(.callout.weight(.medium))
-        .frame(width: notch.width + (sessions.isEmpty ? 0 : 72), height: notch.height)
-        .background(.black, in: UnevenRoundedRectangle(bottomLeadingRadius: 10, bottomTrailingRadius: 10, style: .continuous))
-        .environment(\.colorScheme, .dark)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(sessions.first.map { "\(sessions.count) active agents. \($0.name): \($0.detail)" } ?? "No active agents")
     }
@@ -48,14 +100,13 @@ private struct DetailPanel: View {
     @ObservedObject var model: AppModel
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: 14) {
             agents
             Divider()
             UsageSection(usage: model.usage)
         }
-        .padding(16)
-        .frame(width: 320)
-        .glassPanel(cornerRadius: 20)
+        .padding(EdgeInsets(top: 12, leading: 20, bottom: 22, trailing: 20))
+        .contentShape(Rectangle())
         .contextMenu { Button("Quit Notch") { NSApp.terminate(nil) } }
     }
 
@@ -187,12 +238,11 @@ private struct UsageSection: View {
 
 private extension View {
     /// Liquid Glass, or the standard material before macOS 26. Both honor Reduce Transparency.
-    @ViewBuilder func glassPanel(cornerRadius: CGFloat) -> some View {
-        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+    @ViewBuilder func glass(in shape: some Shape) -> some View {
         if #available(macOS 26.0, *) {
             glassEffect(.regular, in: shape)
         } else {
-            background(.regularMaterial, in: shape)
+            background(.ultraThinMaterial, in: shape)
         }
     }
 }

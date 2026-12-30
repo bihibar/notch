@@ -66,8 +66,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// The window is larger than what's drawn, so it only takes clicks while the pointer is over the panel.
     private func trackPointer() {
         let pointer = NSEvent.mouseLocation, frame = panel.frame
-        let width = model.isExpanded ? max(model.panelSize.width, model.notchSize.width) : model.notchSize.width
-        let height = model.notchSize.height + (model.isExpanded ? NotchView.gap + model.panelSize.height + 8 : 0)
+        let closed = model.collapsedSize
+        let width = model.isExpanded ? max(model.panelSize.width, closed.width) : closed.width
+        let height = model.isExpanded ? max(model.panelSize.height, closed.height) : closed.height
         // Reaches past the top edge, where the pointer rests when pushed against it.
         let area = NSRect(x: frame.midX - width / 2, y: frame.maxY - height, width: width, height: height + 10)
         let inside = area.contains(pointer)

@@ -3,14 +3,22 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-swift build -c release --product Notch
+# Small code is quicker to load, and nothing in here is a long calculation.
+swift build -c release --product Notch -Xswiftc -Osize
 app=build/Notch.app
 rm -rf "$app"
-mkdir -p "$app/Contents/MacOS"
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Frameworks"
 cp "$(swift build -c release --show-bin-path)/Notch" "$app/Contents/MacOS/Notch"
+# Half of it is names only a debugger needs.
+strip "$app/Contents/MacOS/Notch"
 # SwiftPM marks the app as made for the oldest macOS it runs on, and macOS then gives it that version's controls.
 sdk=$(xcrun --sdk macosx --show-sdk-version)
 xcrun vtool -set-build-version macos 14.0 "$sdk" -replace -output "$app/Contents/MacOS/Notch" "$app/Contents/MacOS/Notch"
+# Runs inside the system's perl, which may ask for either kind.
+clang -dynamiclib -fobjc-arc -Os -framework Foundation -framework ImageIO -framework CoreGraphics -arch arm64 -arch arm64e -mmacosx-version-min=14.0 Helper/media.m -o "$app/Contents/Frameworks/NotchMedia.dylib"
+strip -x "$app/Contents/Frameworks/NotchMedia.dylib"
+mkdir -p "$app/Contents/Resources"
+cp Helper/Shortcuts/*.shortcut "$app/Contents/Resources/"
 cat > "$app/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -36,6 +44,7 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
 PLIST
 # With a developer certificate macOS remembers permissions across rebuilds. Without one it asks again each time.
 identity=$(security find-identity -v -p codesigning 2>/dev/null | awk '/Apple Development|Developer ID Application/ { print $2; exit }')
+codesign --force --sign "${identity:--}" "$app/Contents/Frameworks/NotchMedia.dylib"
 codesign --force --sign "${identity:--}" "$app"
 
 if [ "${1:-}" = "--install" ]; then

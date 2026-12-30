@@ -8,21 +8,46 @@ final class ScreenshotWatch {
     private var usual: Set<Int> = []
     private var keysPressed = Date.distantPast
 
-    /// Call when the panel opens.
-    func begin() { usual = covers() }
+    private let queue = DispatchQueue(label: "screenshots", qos: .userInteractive)
+
+    /// Call when the panel opens. The list of windows can take a tenth of a second on a busy Mac, so it's never waited for.
+    func begin() {
+        let sizes = NSScreen.screens.map(\.frame.size)
+        queue.async {
+            let found = Self.covers(sizes)
+            DispatchQueue.main.async { MainActor.assumeIsolated { self.usual = found; self.isCovered = false } }
+        }
+    }
 
     /// ⌘⇧ starts nearly every screenshot shortcut, and the tool needs a moment to appear after it.
     func modifiersChanged() {
         if NSEvent.modifierFlags.isSuperset(of: [.command, .shift]) { keysPressed = Date() }
     }
 
-    var isUnderway: Bool {
-        modifiersChanged()
-        return Date().timeIntervalSince(keysPressed) < 1.5 || !covers().subtracting(usual).isEmpty
+    /// Something new covers the screen. Kept up to date while the panel is open, so closing it never has to wait for an answer.
+    private var isCovered = false
+    private var isLooking = false
+
+    func refresh() {
+        guard !isLooking else { return }
+        isLooking = true
+        let sizes = NSScreen.screens.map(\.frame.size)
+        queue.async {
+            let found = Self.covers(sizes)
+            DispatchQueue.main.async { MainActor.assumeIsolated {
+                self.isLooking = false
+                self.isCovered = !found.subtracting(self.usual).isEmpty
+            } }
+        }
     }
 
-    private func covers() -> Set<Int> {
-        let sizes = NSScreen.screens.map(\.frame.size), own = Int(getpid())
+    var isUnderway: Bool {
+        modifiersChanged()
+        return isCovered || Date().timeIntervalSince(keysPressed) < 1.5
+    }
+
+    nonisolated private static func covers(_ sizes: [CGSize]) -> Set<Int> {
+        let own = Int(getpid())
         let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
         return Set(windows.compactMap { window in
             // Normal windows, full-screen ones included, are on layer 0.

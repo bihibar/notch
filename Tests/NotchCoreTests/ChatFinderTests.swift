@@ -42,4 +42,22 @@ final class ChatFinderTests: XCTestCase {
         for label in ["Post your reply", "Add a comment", "Search messages", "Address and search bar", "What’s happening?"] { XCTAssertFalse(ChatFinder.isMessageField(label), label) }
         for label in ["Message", "Start a new message", "Type a message", "Message Sam", "iMessage"] { XCTAssertTrue(ChatFinder.isMessageField(label), label) }
     }
+
+    func testFindsTheSendButton() {
+        let field = CGRect(x: 300, y: 500, width: 400, height: 40)
+        let plus = (label: "", frame: CGRect(x: 260, y: 502, width: 36, height: 36)), arrow = (label: "", frame: CGRect(x: 705, y: 502, width: 36, height: 36))
+        let emoji = (label: "Emoji", frame: CGRect(x: 640, y: 502, width: 36, height: 36)), above = (label: "", frame: CGRect(x: 705, y: 300, width: 36, height: 36))
+        XCTAssertEqual(ChatFinder.sendButton(in: [plus, emoji, arrow, above], beside: field), 2)
+        XCTAssertEqual(ChatFinder.sendButton(in: [arrow, (label: "Send message", frame: emoji.frame)], beside: field), 1)
+        XCTAssertNil(ChatFinder.sendButton(in: [plus, emoji, above, (label: "Voice message", frame: arrow.frame)], beside: field))
+        XCTAssertNil(ChatFinder.sendButton(in: [(label: "Send money", frame: arrow.frame)], beside: field))
+    }
+
+    func testAFieldWithoutANameCountsOnlyAtTheBottom() {
+        let header = ChatFinder.Spot("Rowan Rai", CGRect(x: 320, y: 20, width: 90, height: 20))
+        let bottom = ChatFinder.Spot("", CGRect(x: 300, y: 560, width: 400, height: 40), isField: true, number: 1)
+        XCTAssertEqual(ChatFinder.find("rowan", in: [header, bottom]), .open(field: 1, name: "Rowan Rai"))
+        let middle = ChatFinder.Spot("", CGRect(x: 300, y: 200, width: 400, height: 40), isField: true, number: 1)
+        XCTAssertEqual(ChatFinder.find("rowan", in: [header, middle, .init("last line", CGRect(x: 300, y: 580, width: 90, height: 20))]), .none)
+    }
 }

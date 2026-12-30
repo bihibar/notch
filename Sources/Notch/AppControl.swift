@@ -11,6 +11,7 @@ final class AppControl {
         var role: String
         var label: String
         var actions: Bool
+        var frame = CGRect.zero
     }
 
     /// Asks the user. Throws when they say no.
@@ -141,10 +142,20 @@ final class AppControl {
         }
         if case .listed(let number, _) = result, let item = items[number] {
             try await press(item, in: app)
-            for _ in 0..<25 {
+            let pressed = Date()
+            var hasClicked = false
+            while Date().timeIntervalSince(pressed) < 3 {
                 try await Task.sleep(for: .seconds(0.08))
                 result = await look()
                 if case .open = result { break }
+                // Pages can say they were pressed and do nothing. A real click settles it.
+                if !hasClicked, Date().timeIntervalSince(pressed) > 0.5, case .listed(let number, _) = result, let row = items[number].flatMap({ Self.frame($0.element) }) {
+                    guard current == run else { throw ToolError("The user stopped this. Nothing was sent.") }
+                    // Tried again next time round when another app is in front right now.
+                    guard app.isActive else { continue }
+                    hasClicked = true
+                    click(CGPoint(x: row.midX, y: row.midY))
+                }
             }
         }
         switch result {
@@ -165,11 +176,21 @@ final class AppControl {
             // Still the same field, in case the user moved on.
             guard MessageFlow.holds(written(app, typedToo: false), text) else { throw await failed("The window changed. The text may still be typed there.") }
             try press("return", [], in: app)
-            guard await MessageFlow.wait(1.2, { !MessageFlow.holds(self.written(app, typedToo: false), text) }) else {
-                return "Pressed Return, but the text is still in the field for \(name). It may need its Send button."
+            func isGone() -> Bool { !MessageFlow.holds(Self.text(field.element, kAXValueAttribute) ?? "", text) }
+            if await MessageFlow.wait(0.8, isGone) { return "Sent to \(name)." }
+            // Return only starts a new line here, so it takes the button.
+            if let area = Self.frame(field.element) {
+                let buttons = await Task.detached { Self.buttons(beside: area, in: pid) }.value
+                if let index = ChatFinder.sendButton(in: buttons.map { ($0.label, $0.frame) }, beside: area), !isGone() {
+                    AXUIElementPerformAction(buttons[index].element, kAXPressAction as CFString)
+                    if await MessageFlow.wait(0.6, isGone) { return "Sent to \(name)." }
+                    // Pages can say they were pressed and do nothing. A real click settles it.
+                    if app.isActive, current == run { click(CGPoint(x: buttons[index].frame.midX, y: buttons[index].frame.midY)) }
+                    if await MessageFlow.wait(1, isGone) { return "Sent to \(name)." }
+                }
             }
-            return "Sent to \(name)."
-        case .listed(_, let name): throw await failed("\(name)'s chat was pressed but didn't open in time.")
+            return "Not sent: the text is in the field for \(name), but neither Return nor a Send button worked." + (app.isActive ? "" : " The user is in another app now.")
+        case .listed(_, let name): throw await failed("\(name)'s chat was pressed but didn't open in time." + (app.isActive ? "" : " The user is in another app now."))
         case .several(let names): throw await failed("Several chats could be meant: \(names.joined(separator: "; ")).")
         case .none: throw await failed("No chat with \(person) is open or listed in this window.")
         }
@@ -430,8 +451,11 @@ final class AppControl {
         var pageSpots: [ChatFinder.Spot] = [], isInPage = false
         func note(_ spot: ChatFinder.Spot) { if isInPage { pageSpots.append(spot) } else { spots.append(spot) } }
 
+        // Only what's passed on to Claude is cut short. In a full chat, the message field comes after everything else.
+        var hasRoom: Bool { lines.count < linesLimit && size < linesLimit * 42 }
+
         func visit(_ element: AXUIElement, _ depth: Int, inside: String) {
-            guard depth < 60, visited < 4000, lines.count < linesLimit, size < linesLimit * 42, Date() < deadline else { return }
+            guard depth < 60, visited < 12000, Date() < deadline else { return }
             visited += 1
             let names = [kAXRoleAttribute, kAXTitleAttribute, kAXDescriptionAttribute, kAXValueAttribute, kAXPlaceholderValueAttribute,
                          kAXPositionAttribute, kAXSizeAttribute, kAXChildrenAttribute, kAXSubroleAttribute, kAXHelpAttribute]
@@ -457,7 +481,7 @@ final class AppControl {
                     let kind = role.dropFirst(2).lowercased()
                     if seen.insert("\(role)\(label)").inserted || isField {
                         items.append(Item(element: element, role: role, label: label, actions: true))
-                        lines.append("\(items.count) \(kind) \(label)")
+                        if hasRoom || isField { lines.append("\(items.count) \(kind) \(label)") }
                         if let place = box(values[5], values[6]) {
                             // A field's own name, not what's written in it.
                             let name = isField ? [values[1], values[2], values[4], values[9]].compactMap { $0 as? String }.joined(separator: " ") : label
@@ -470,16 +494,39 @@ final class AppControl {
             } else if role == "AXStaticText" || role == "AXHeading", !label.isEmpty, !inside.contains(label) {
                 label = String(label.prefix(240))
                 if let place = box(values[5], values[6]) { note(.init(label, place)) }
-                if seen.insert(label).inserted {
+                if hasRoom, seen.insert(label).inserted {
                     lines.append(label)
                     size += label.count
                 }
             }
-            for child in children { visit(child, depth + 1, inside: inside) }
+            // Each answer from the app is a pile of temporary objects. On a full page they add up to tens of megabytes if they wait.
+            for child in children { autoreleasepool { visit(child, depth + 1, inside: inside) } }
         }
         visit(window, 0, inside: "")
         let isBrowser = browserNames.contains(NSRunningApplication(processIdentifier: pid)?.localizedName?.lowercased() ?? "")
         return (items, lines, pages > 0 ? pageSpots : spots, inPage < 3 && (pages > 0 || isBrowser))
+    }
+
+    /// Everything that can be clicked in the row of a field, named or not.
+    private nonisolated static func buttons(beside area: CGRect, in pid: pid_t) -> [Item] {
+        let app = AXUIElementCreateApplication(pid), row = area.insetBy(dx: -140, dy: -50), deadline = Date().addingTimeInterval(1)
+        AXUIElementSetMessagingTimeout(app, 0.5)
+        var found: [Item] = []
+        func visit(_ element: AXUIElement, _ depth: Int) {
+            guard depth < 60, Date() < deadline else { return }
+            let names = [kAXRoleAttribute, kAXPositionAttribute, kAXSizeAttribute, kAXChildrenAttribute, kAXTitleAttribute, kAXDescriptionAttribute, kAXHelpAttribute, kAXEnabledAttribute]
+            var raw: CFArray?
+            guard AXUIElementCopyMultipleAttributeValues(element, names as CFArray, [], &raw) == .success, let values = raw as? [AnyObject], values.count == names.count else { return }
+            let box = box(values[1], values[2])
+            if let box, box.width > 0, box.height > 0, !box.intersects(row) { return }
+            if let box, values[0] as? String == "AXButton", values[7] as? Bool != false {
+                let label = [values[4], values[5], values[6]].compactMap { $0 as? String }.joined(separator: " ").trimmingCharacters(in: .whitespaces)
+                found.append(Item(element: element, role: "AXButton", label: label, actions: true, frame: box))
+            }
+            for child in values[3] as? [AXUIElement] ?? [] { autoreleasepool { visit(child, depth + 1) } }
+        }
+        if let window = window(of: app) { visit(window, 0) }
+        return found
     }
 
     private nonisolated static func texts(in elements: [AXUIElement], _ depth: Int) -> [String] {
@@ -501,10 +548,25 @@ final class AppControl {
         for name in [kAXFocusedWindowAttribute, kAXMainWindowAttribute] {
             var value: CFTypeRef?
             if AXUIElementCopyAttributeValue(app, name as CFString, &value) == .success, let value, CFGetTypeID(value) == AXUIElementGetTypeID() {
-                return (value as! AXUIElement)
+                let window = value as! AXUIElement
+                // A bubble, such as a browser offering to save a password, isn't the window being used.
+                return page(besides: window, in: app) ?? window
             }
         }
         return nil
+    }
+
+    /// The much larger window beside a small extra one of a browser.
+    private nonisolated static func page(besides window: AXUIElement, in app: AXUIElement) -> AXUIElement? {
+        var pid: pid_t = 0, value: CFTypeRef?
+        guard text(window, kAXSubroleAttribute) != kAXStandardWindowSubrole as String, let small = frame(window), AXUIElementGetPid(app, &pid) == .success,
+              browserNames.contains(NSRunningApplication(processIdentifier: pid)?.localizedName?.lowercased() ?? ""),
+              AXUIElementCopyAttributeValue(app, kAXWindowsAttribute as CFString, &value) == .success else { return nil }
+        // Front to back, so the first one is the one in use.
+        return (value as? [AXUIElement] ?? []).first {
+            guard text($0, kAXSubroleAttribute) == kAXStandardWindowSubrole as String, let large = frame($0) else { return false }
+            return small.width * small.height < large.width * large.height * 0.5
+        }
     }
 
     private nonisolated static func text(_ element: AXUIElement, _ name: String) -> String? {

@@ -26,12 +26,21 @@ public struct AssistantTool: Sendable {
               status: "Opening the page", parameters: [
             .init(name: "url", type: "string", summary: "A full http or https address"),
         ]),
-        .init(name: "set_timer", summary: "Start a countdown in the notch.", status: "Setting a timer", parameters: [
+        .init(name: "set_timer", summary: "Start a timer.", status: "Setting a timer", parameters: [
             .init(name: "seconds", type: "integer", summary: "Length in seconds"),
             .init(name: "label", type: "string", summary: "What it's for, such as Pasta", isRequired: false),
         ]),
         .init(name: "cancel_timers", summary: "Cancel timers.", status: "Cancelling", parameters: [
             .init(name: "label", type: "string", summary: "Only timers with this label. Leave out for all.", isRequired: false),
+        ]),
+        .init(name: "set_alarm", summary: "Ring at a time of day. For a length of time use set_timer.", status: "Setting an alarm", parameters: [
+            .init(name: "time", type: "string", summary: "24-hour HH:mm. Rings the next time it's that late"),
+            .init(name: "date", type: "string", summary: "yyyy-MM-dd, only for a day other than the next time", isRequired: false),
+            .init(name: "days", type: "string", summary: "To repeat: every day, weekdays, weekends, or names such as monday, friday", isRequired: false),
+            .init(name: "label", type: "string", summary: "What it's for", isRequired: false),
+        ]),
+        .init(name: "cancel_alarms", summary: "Cancel alarms. mac_status lists them.", status: "Cancelling", parameters: [
+            .init(name: "time", type: "string", summary: "Only the one at this time, 24-hour HH:mm. Leave out for all.", isRequired: false),
         ]),
         .init(name: "create_reminder", summary: "Add a reminder to the Reminders app.", status: "Adding a reminder", parameters: [
             .init(name: "title", type: "string", summary: "What to be reminded of"),
@@ -47,7 +56,7 @@ public struct AssistantTool: Sendable {
             .init(name: "end", type: "string", summary: time + ". Defaults to an hour after start.", isRequired: false),
             .init(name: "location", type: "string", summary: "Where it is", isRequired: false),
         ]),
-        .init(name: "control_music", summary: "Control Spotify or Apple Music, or ask what's playing.", status: "Checking the music", parameters: [
+        .init(name: "control_music", summary: "Control the song or video playing in any app, browsers included, or ask what it is.", status: "Checking the music", parameters: [
             .init(name: "action", type: "string", summary: "What to do", choices: ["play", "pause", "next", "previous", "now_playing"]),
         ]),
         .init(name: "set_volume", summary: "Set the Mac's output volume.", status: "Changing the volume", parameters: [
@@ -58,7 +67,7 @@ public struct AssistantTool: Sendable {
             .init(name: "name", type: "string", summary: "Exact name from list_shortcuts"),
             .init(name: "critical", type: "boolean", summary: "True only if this is hard to undo or could seriously harm the user: resigning, deleting, paying, signing. The user is then asked.", isRequired: false),
         ]),
-        .init(name: "mac_status", summary: "Memory, CPU, disk, network, battery, running timers, and what the user's Claude Code sessions are doing.",
+        .init(name: "mac_status", summary: "Memory, CPU, disk, network, battery, running timers, alarms, and what the user's Claude Code sessions are doing.",
               status: "Checking your Mac"),
         .init(name: "app_look", summary: "Open or switch to any app and read its window as text. Things that can be pressed or typed in are numbered.",
               status: "Looking at the app", parameters: [

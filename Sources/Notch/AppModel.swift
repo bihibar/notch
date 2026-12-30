@@ -1,80 +1,112 @@
 import AppKit
+import Combine
 import NotchCore
 
-@MainActor
-final class AppModel: ObservableObject {
-    @Published private(set) var sessions: [AgentSession] = []
-    @Published private(set) var usage = SystemUsage()
-    @Published private(set) var isConnected = false
-    @Published private(set) var connectError: String?
-    @Published private(set) var isExpanded = false
-    /// Laid out open. Stays so after `isExpanded` ends, until it has gone from the screen.
-    @Published var isDrawn = false
-    @Published var isSolid = false
-    /// Moves by bending the window, so the views themselves change at once.
-    var bends = false
-    @Published private(set) var timers: [Countdown] = []
-    /// Timers that went off and haven't been dismissed.
-    @Published private(set) var ringing: [Countdown] = []
-    @Published private(set) var conductor = ConductorStore.Snapshot()
-    @Published var page = Page.home
+@MainActor @Observable
+final class AppModel {
+    private(set) var sessions: [AgentSession] = [] { didSet { combine() } }
+    private(set) var usage = SystemUsage()
+    private(set) var isConnected = false
+    private(set) var connectError: String?
+    private(set) var isExpanded = false { didSet { if isExpanded, !oldValue { visits += 1 } } }
+    private(set) var visits = 0
+    /// Running timers and set alarms, the next one first.
+    private(set) var timers: [Countdown] = [] { didSet { updateBar() } }
+    /// Counting down, unlike alarms.
+    private var countdowns: [Countdown] { timers.filter { $0.alarm == nil } }
+    /// Timers and alarms that went off and haven't been dismissed.
+    private(set) var ringing: [Countdown] = [] { didSet { onPinned() } }
+    private(set) var conductor = ConductorStore.Snapshot() { didSet { combine() } }
+    var page = Page.home
     /// Keeps the hooks in Claude Code's settings. On unless the user turns it off.
-    @Published private(set) var connectsClaude = UserDefaults.standard.object(forKey: "connectsClaude") as? Bool ?? true
+    private(set) var connectsClaude = UserDefaults.standard.object(forKey: "connectsClaude") as? Bool ?? true
     let assistant = AssistantModel()
     let calls = CallsModel()
+    let media = MediaModel()
+    @ObservationIgnored private var callChanges: AnyCancellable?
+    /// Something that keeps the panel open began or ended.
+    @ObservationIgnored var onPinned: () -> Void = {}
+    /// A chat was opened or closed.
+    @ObservationIgnored var onChat: (_ isOpen: Bool) -> Void = { _ in }
+    /// Something started, stopped or changed playing.
+    @ObservationIgnored var onMedia: () -> Void = {}
+    /// There's more or less to show beside the notch.
+    @ObservationIgnored var onBar: () -> Void = {}
     /// Gives typing back to the app in use.
-    var releaseKeyboard: () -> Void = {}
+    @ObservationIgnored var releaseKeyboard: () -> Void = {}
 
     enum Page { case home, conductor, settings, chat }
 
     /// Size of the physical notch (or of the stand-in on displays without one).
-    @Published var notchSize = CGSize(width: 180, height: 32)
+    var notchSize = CGSize(width: 180, height: 32)
     /// Measured by the view, used to know when the pointer has left.
-    var panelSize = CGSize.zero
+    @ObservationIgnored var panelSize = CGSize.zero
 
     private let store = SessionStore()
     private let installer = HookInstaller(executable: Bundle.main.executablePath ?? CommandLine.arguments[0])
     private let sampler = UsageSampler()
     private let conductorStore = ConductorStore()
+    private let sessionQueue = DispatchQueue(label: "sessions", qos: .userInitiated)
+    @ObservationIgnored private var isReloading = false
+    @ObservationIgnored private var reloadsAgain = false
+    @ObservationIgnored private var ticks = 0
     private let samplerQueue = DispatchQueue(label: "usage", qos: .utility)
-    private var watcher: DispatchSourceFileSystemObject?
-    private var timer: Timer?
-    private var ring: Timer?
-    private var toolSocket: SocketServer?
-    private lazy var actions = MacActions(model: self)
-    private(set) lazy var memory = Memory(directory: store.directory.deletingLastPathComponent())
+    @ObservationIgnored private var watcher: DispatchSourceFileSystemObject?
+    @ObservationIgnored private var timer: Timer?
+    @ObservationIgnored private var ring: Timer?
+    @ObservationIgnored private var toolSocket: SocketServer?
+    @ObservationIgnored private lazy var actions = MacActions(model: self)
+    @ObservationIgnored private(set) lazy var memory = Memory(directory: store.directory.deletingLastPathComponent())
 
     /// What sits beside the notch. An agent that needs the user comes first, then a call being transcribed, then a running timer.
+    /// Something playing shares the place of the agents.
     enum BarItem: Equatable {
         case call(since: Date)
-        case agents(AgentSession, count: Int)
+        case agents(AgentState, count: Int, besideMusic: Bool)
         case timer(Countdown)
+        case media
     }
 
-    var barItem: BarItem? {
-        let active = activeSessions
-        if active.first?.state != .needsYou, case .transcribing(_, let since) = calls.phase { return .call(since: since) }
-        if let first = active.first, first.state == .needsYou || timers.isEmpty { return .agents(first, count: active.count) }
-        return timers.first.map(BarItem.timer)
-    }
+    /// The user is on the way to another desktop or in Mission Control. Only the notch itself belongs on the screen then.
+    @ObservationIgnored var isAway = false
+    private(set) var bar: BarItem?
+    private(set) var wingWidth: CGFloat = 0
 
-    var wingWidth: CGFloat {
-        switch barItem {
-        case nil: return 0
-        case .agents: return 36
-        case .call: return 48
-        case .timer(let timer): return timer.end.timeIntervalSinceNow >= 3600 ? 72 : 56
+    /// Kept, and changed only when it's really different: the notch is on screen all day, and agents report something every second.
+    private func updateBar() {
+        let active = activeSessions, new: BarItem?
+        if active.first?.state != .needsYou, case .transcribing(_, let since) = calls.phase { new = .call(since: since) }
+        else if let first = active.first, first.state == .needsYou || countdowns.isEmpty { new = .agents(first.state, count: active.count, besideMusic: media.isPlaying) }
+        else { new = countdowns.first.map(BarItem.timer) ?? (media.isPlaying ? .media : nil) }
+        let width: CGFloat
+        switch new {
+        case nil: width = 0
+        // Dots and count together on one side, with the bars on the other.
+        case .agents(_, _, let besideMusic): width = besideMusic ? 46 : 36
+        case .media: width = 36
+        case .call: width = 48
+        case .timer(let timer): width = timer.end.timeIntervalSinceNow >= 3600 ? 72 : 56
         }
+        guard new != bar || width != wingWidth else { return }
+        bar = new
+        wingWidth = width
+        onBar()
     }
+
+    /// The computer's numbers are on the front page only.
+    var showsUsage: Bool { page == .home && !assistant.isOpen }
 
     /// Sessions worth showing beside the notch.
     var activeSessions: [AgentSession] { allSessions.filter { $0.state != .idle } }
 
     /// Claude Code sessions, and Conductor's chats that they don't already cover.
-    var allSessions: [AgentSession] {
-        if conductor.sessions.isEmpty { return sessions }
+    private(set) var allSessions: [AgentSession] = []
+
+    private func combine() {
         let known = Set(sessions.map(\.id))
-        return (sessions + conductor.sessions.filter { !known.contains($0.id) }).sortedForDisplay()
+        let new = conductor.sessions.isEmpty ? sessions : (sessions + conductor.sessions.filter { !known.contains($0.id) }).sortedForDisplay()
+        if new != allSessions { allSessions = new }
+        updateBar()
     }
 
     /// The Conductor workspace a session is in, if any.
@@ -115,8 +147,8 @@ final class AppModel: ObservableObject {
         var state = State.ready
     }
 
-    @Published private(set) var chat: Chat?
-    @Published var reply = ""
+    private(set) var chat: Chat? { didSet { if (chat == nil) != (oldValue == nil) { onChat(chat != nil) } } }
+    var reply = ""
 
     /// Brings a session's chat to the front, and offers to write to it from here.
     func openChat(_ session: AgentSession) {
@@ -190,6 +222,10 @@ final class AppModel: ObservableObject {
         calls.words = assistant.words
         calls.directory = assistant.directory.appendingPathComponent("calls", isDirectory: true)
         calls.start()
+        // Published values arrive just before they change.
+        callChanges = calls.objectWillChange.receive(on: DispatchQueue.main).sink { [weak self] _ in self?.updateBar(); self?.onPinned() }
+        media.onChange = { [weak self] in self?.updateBar(); self?.onMedia() }
+        media.start()
         restoreTimers()
         sampleUsage()
         refreshConductor()
@@ -217,9 +253,29 @@ final class AppModel: ObservableObject {
 
     func cancelTimers(label: String?) -> Int {
         let before = timers.count
-        timers.removeAll { label == nil || $0.label.localizedCaseInsensitiveCompare(label!) == .orderedSame }
+        timers.removeAll { $0.alarm == nil && (label == nil || $0.label.localizedCaseInsensitiveCompare(label!) == .orderedSame) }
         saveTimers()
         return before - timers.count
+    }
+
+    /// One at the same time takes the other's place.
+    func addAlarm(_ alarm: Countdown) {
+        timers.removeAll { $0.alarm == alarm.alarm && $0.end == alarm.end }
+        addTimer(alarm)
+    }
+
+    func cancelAlarms(at time: Alarm?) -> Int {
+        let before = timers.count
+        timers.removeAll { $0.alarm.map { time == nil || $0.hour == time!.hour && $0.minute == time!.minute } ?? false }
+        saveTimers()
+        return before - timers.count
+    }
+
+    /// Nine minutes, like every alarm clock.
+    func snooze(_ alarm: Countdown) {
+        dismissRinging()
+        let end = Date().addingTimeInterval(9 * 60), time = Calendar.current.dateComponents([.hour, .minute], from: end)
+        addTimer(Countdown(label: alarm.label, end: end, alarm: Alarm(hour: time.hour ?? 0, minute: time.minute ?? 0)))
     }
 
     func cancel(_ countdown: Countdown) {
@@ -232,8 +288,10 @@ final class AppModel: ObservableObject {
     private func restoreTimers() {
         guard let data = UserDefaults.standard.data(forKey: "timers"),
               let saved = try? JSONDecoder().decode([Countdown].self, from: data) else { return }
-        // One that ran out while the app was closed is old news.
-        timers = saved.filter { $0.end > Date() }
+        // One that ran out while the app was closed is old news, but an alarm still rings if it's only just late.
+        let now = Date()
+        timers = saved.compactMap { $0.end > now || $0.alarm != nil && $0.end > now.addingTimeInterval(-1800) ? $0 : again($0, after: now) }
+            .sorted { $0.end < $1.end }
         saveTimers()
     }
 
@@ -252,14 +310,21 @@ final class AppModel: ObservableObject {
     private func timerEnded() {
         let now = Date()
         let ended = timers.filter { $0.end <= now }
-        timers.removeAll { $0.end <= now }
+        timers = (timers.filter { $0.end > now } + ended.compactMap { again($0, after: now) }).sorted { $0.end < $1.end }
         saveTimers()
         guard !ended.isEmpty else { return }
         ringing += ended
-        chime(ringing.map(\.id), times: 20)
+        // An alarm has to wake someone: ten minutes instead of one.
+        chime(ringing.map(\.id), times: ringing.contains { $0.alarm != nil } ? 200 : 20)
     }
 
-    /// Repeats until dismissed, or for about a minute.
+    /// The next time an alarm that repeats rings.
+    private func again(_ countdown: Countdown, after now: Date) -> Countdown? {
+        guard let alarm = countdown.alarm, !alarm.days.isEmpty, let end = alarm.next(after: now) else { return nil }
+        return Countdown(label: countdown.label, end: end, alarm: alarm)
+    }
+
+    /// Repeats every three seconds until dismissed.
     private func chime(_ ids: [UUID], times: Int) {
         guard times > 0, !ringing.isEmpty, ringing.map(\.id) == ids else {
             if times == 0, ringing.map(\.id) == ids { ringing = [] }
@@ -281,7 +346,10 @@ final class AppModel: ObservableObject {
             lines.append("Battery: \(Format.percent(battery.fraction)), \(battery.isPluggedIn ? "plugged in" : "on battery")")
         }
         let now = Date()
-        lines += timers.map { "Timer \($0.label): \($0.remaining(at: now)) left" }
+        lines += timers.map { timer in
+            guard let alarm = timer.alarm else { return "Timer \(timer.label): \(timer.remaining(at: now)) left" }
+            return "Alarm \(timer.label): \(Alarm.describe(timer.end, now: now))\(alarm.repeats.map { ", \($0)" } ?? "")"
+        }
         lines += allSessions.map { "Claude Code in \($0.name): \($0.state.rawValue), \($0.detail), for \(Format.elapsed(now.timeIntervalSince($0.since)))" }
         if allSessions.isEmpty { lines.append("No Claude Code sessions running") }
         return lines.joined(separator: "\n")
@@ -292,8 +360,14 @@ final class AppModel: ObservableObject {
         isExpanded = expanded
         if !expanded { page = .home; chat = nil }
         if expanded {
-            isConnected = installer.isInstalled
-            keepConnected()
+            // The settings it's read from can be long, and opening doesn't wait for them.
+            sessionQueue.async { [installer] in
+                let isInstalled = installer.isInstalled
+                DispatchQueue.main.async { MainActor.assumeIsolated {
+                    if self.isConnected != isInstalled { self.isConnected = isInstalled }
+                    self.keepConnected()
+                } }
+            }
             refreshConductor()
             // Rates need a recent reading to compare with, so take one now and show the next.
             samplerQueue.async { [sampler] in _ = sampler.sample() }
@@ -342,10 +416,13 @@ final class AppModel: ObservableObject {
 
     private func refresh() {
         // New sessions are announced by the folder watcher.
-        if !sessions.isEmpty { reloadSessions() }
-        if isExpanded { sampleUsage() }
+        ticks += 1
+        if !sessions.isEmpty, !isExpanded || ticks % 5 == 0 { reloadSessions() }
+        if isExpanded, showsUsage, ticks % 2 == 0 { sampleUsage() }
         // Costs one file check unless Conductor wrote something.
-        if isExpanded || !NSRunningApplication.runningApplications(withBundleIdentifier: ConductorStore.bundle).isEmpty { refreshConductor() }
+        if !isExpanded || ticks % 3 == 0 { refreshConductor() }
+        // An hour left takes more room than fifty minutes.
+        if !countdowns.isEmpty { updateBar() }
     }
 
     private func refreshConductor() {
@@ -362,8 +439,24 @@ final class AppModel: ObservableObject {
         }
     }
 
+    /// Agents write several times for each thing they do. Read away from the main thread, and at most four times a second.
     private func reloadSessions() {
-        let new = store.load(isAlive: AgentProcess.isAlive)
-        if new != sessions { sessions = new }
+        guard !isReloading else { reloadsAgain = true; return }
+        isReloading = true
+        sessionQueue.async { [store] in
+            let new = store.load(isAlive: AgentProcess.isAlive).map { session in
+                var session = session
+                // Says only that something was written.
+                session.updatedAt = session.since
+                return session
+            }
+            DispatchQueue.main.async { MainActor.assumeIsolated { if new != self.sessions { self.sessions = new } } }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+                MainActor.assumeIsolated {
+                    self.isReloading = false
+                    if self.reloadsAgain { self.reloadsAgain = false; self.reloadSessions() }
+                }
+            }
+        }
     }
 }

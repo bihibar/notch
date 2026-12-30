@@ -8,6 +8,10 @@ final class QuickCommandTests: XCTestCase {
         XCTAssertEqual(parse("Open Visual Studio Code."), .init("open_app", ["name": "Visual Studio Code"]))
         XCTAssertEqual(parse("set a timer for 10 minutes"), .init("set_timer", ["seconds": "600"]))
         XCTAssertEqual(parse("30 second timer"), .init("set_timer", ["seconds": "30"]))
+        for spoken in ["Can you keep a timer for five seconds", "can you set an alarm for after five seconds?", "5-second timer", "wake me up in five seconds"] {
+            XCTAssertEqual(parse(spoken), .init("set_timer", ["seconds": "5"]), spoken)
+        }
+        XCTAssertEqual(parse("timer for twenty five minutes"), .init("set_timer", ["seconds": "1500"]))
         XCTAssertEqual(parse("pause the music"), .init("control_music", ["action": "pause"]))
         let sent = QuickCommand("app_message", ["app": "Slack", "person": "rowan", "text": "this is a test"])
         XCTAssertEqual(parse("okay can u text rowan in slack saying this is a test"), sent)
@@ -23,7 +27,7 @@ final class QuickCommandTests: XCTestCase {
             "text him in slack saying hi", "text rowan in slack saying this", "text rowan in slack about the launch", "open slack and dm rowan regarding this",
             "text rowan in slack saying i'm late and then open conductor", "text rowan and sam in slack saying hi", "open slack and dm rowan hello",
             "text rowan saying hi", "text rowan in slack saying good morning in french", "open the last file", "open my notes", "open youtube.com",
-            "open slack and find the budget", "set a timer", "how long is a 10 minute timer", "why did you open slack", "text rowan in slack saying hi\nand more",
+            "open slack and find the budget", "set a timer", "five minutes", "set two timers for five minutes", "how long is a 10 minute timer", "why did you open slack", "text rowan in slack saying hi\nand more",
         ] { XCTAssertNil(QuickCommand.parse(text), text) }
     }
 }

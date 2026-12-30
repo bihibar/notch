@@ -1,0 +1,444 @@
+import AppKit
+import SwiftUI
+
+/// What everything hangs in: the notch, which grows to hold the panel.
+///
+/// Nothing here moves frame by frame. Each movement is worked out once, when it starts, and handed to macOS, which plays it at the
+/// display's full rate even while this app or the whole Mac is busy. The panel's content is laid out once, at its final size, and uncovered.
+@MainActor
+final class PanelShell: NSView {
+    static let flare = NotchShape.flare
+    private static let opening = 0.42, closing = 0.36, resizing = 0.34
+
+    private let model: AppModel
+    private let shape = CAShapeLayer()
+    /// Everything that's cut to the notch's shape.
+    private let clip = NSView()
+    private let glass: NSView
+    private let shade = CAGradientLayer(), shadeView = NSView()
+    private let glow: GlowView
+    private let stage = NSView()
+    private let content: NSView
+    private let left: NSView, right: NSView
+
+    private var edges: Edges
+    private(set) var isOpen = false
+    private var isHearing = false
+    private(set) var closings = 0
+    private var contentSize: CGSize
+    private var tucked = 0.0
+
+    /// `content` is the panel, `left` and `right` go on either side of the notch.
+    init(model: AppModel, content: NSView, left: NSView, right: NSView) {
+        self.model = model
+        self.content = content
+        self.left = left
+        self.right = right
+        contentSize = CGSize(width: PanelContent.width, height: 400)
+        glow = GlowView(level: model.assistant.voiceLevel)
+        edges = Edges(Outline(left: 0, right: 0, height: 0, radius: NotchShape.closedRadius))
+        if #available(macOS 26.0, *) {
+            let view = TunedGlassView()
+            view.style = .clear
+            view.cornerRadius = NotchShape.openRadius
+            view.contentView = NSView()
+            glass = view
+        } else {
+            let view = NSVisualEffectView()
+            view.material = .hudWindow
+            view.blendingMode = .behindWindow
+            view.state = .active
+            glass = view
+        }
+        super.init(frame: .zero)
+        wantsLayer = true
+        for view in [clip, shadeView, stage, glow] { view.wantsLayer = true; view.layerContentsRedrawPolicy = .never }
+        clip.layer?.mask = shape
+        shade.startPoint = CGPoint(x: 0.5, y: 1)
+        shade.endPoint = CGPoint(x: 0.5, y: 0)
+        shadeView.layer?.addSublayer(shade)
+        for view in [glass, shadeView, glow, stage] { clip.addSubview(view) }
+        for view in [clip, left, right] { addSubview(view) }
+        glass.isHidden = true
+        glow.isHidden = true
+        stage.isHidden = true
+        shade.colors = colors(isSolid: true)
+    }
+
+    @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
+
+    /// The notch, with room for status on both sides.
+    private var closed: Outline {
+        let half = model.notchSize.width / 2 + model.wingWidth * (1 - tucked)
+        return Outline(left: bounds.midX - half, right: bounds.midX + half, height: model.collapsedSize.height, radius: NotchShape.closedRadius)
+    }
+
+    private var open: Outline {
+        let half = max(contentSize.width, model.collapsedSize.width) / 2
+        return Outline(left: bounds.midX - half, right: bounds.midX + half, height: contentSize.height + model.notchSize.height, radius: NotchShape.openRadius)
+    }
+
+    private var isStill: Bool { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
+
+    /// Everything in its place, at once.
+    func place() {
+        guard bounds.width > 0 else { return }
+        still {
+            clip.frame = bounds
+            shape.frame = bounds
+            stage.frame = bounds
+            content.frame = NSRect(x: bounds.midX - PanelContent.width / 2, y: 0, width: PanelContent.width, height: bounds.height - model.notchSize.height)
+            fit(open)
+        }
+        edges = Edges(isOpen ? open : closed)
+        play()
+        placeWings()
+    }
+
+    // MARK: Opening and closing
+
+    /// `lean` is where the pointer came in, from -1 at the left to 1 at the right. That side comes out first and goes in last.
+    func open(lean: Double) {
+        guard !isOpen else { return }
+        isOpen = true
+        closings += 1
+        if clip.layer?.opacity != 1 { fade(clip.layer, to: 1, over: 0.1) }
+        let wasGone = stage.isHidden, current = closings
+        still { glass.isHidden = false; fit(open) }
+        edges.go(to: open, over: Self.opening, lean: lean)
+        play()
+        shade(isSolid: false, over: 0.16)
+        // On its way before anything else is done.
+        CATransaction.flush()
+        DispatchQueue.main.async { [self] in
+            guard current == closings else { return }
+            if wasGone {
+                still { stage.isHidden = false; if content.superview == nil { stage.addSubview(content) } }
+                content.layoutSubtreeIfNeeded()
+            }
+            reveal(true, over: 0.26)
+        }
+    }
+
+    func close(lean: Double, then done: @escaping () -> Void) {
+        guard isOpen else { return }
+        isOpen = false
+        closings += 1
+        let current = closings
+        reveal(false, over: 0.18)
+        shade(isSolid: true, over: 0.24)
+        if tucked > 0.75 { fade(clip.layer, to: Float((1 - tucked) * 4), over: Self.closing) }
+        edges.go(to: closed, over: Self.closing, lean: -lean)
+        play()
+        DispatchQueue.main.asyncAfter(deadline: .now() + edges.remaining + 0.02) { [weak self] in
+            guard let self, current == closings else { return }
+            still {
+                self.glass.isHidden = true
+                self.stage.isHidden = true
+                // Out of the window, so nothing in it is kept up to date.
+                self.content.removeFromSuperview()
+            }
+            done()
+        }
+    }
+
+    /// Lays the content out once, unseen, so the first time is as quick as the others.
+    func warmUp() {
+        still { stage.addSubview(content); stage.layer?.opacity = 0; stage.isHidden = false }
+        content.layoutSubtreeIfNeeded()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [self] in
+            guard !isOpen else { return }
+            still { stage.isHidden = true; content.removeFromSuperview() }
+        }
+    }
+
+    /// The panel's content became taller or shorter.
+    /// The new page fades in, and the last one is gone at once: two overlapping pages can't be read.
+    func pageChanged() {
+        guard isOpen, !isStill, let layer = content.layer else { return }
+        let fade = CABasicAnimation(keyPath: "opacity")
+        fade.fromValue = 0
+        fade.toValue = 1
+        fade.duration = 0.2
+        fade.timingFunction = CAMediaTimingFunction(name: .easeOut)
+        layer.add(fade, forKey: "page")
+    }
+
+    func resize(to size: CGSize) {
+        guard size != contentSize, size.width > 0, size.height > 0 else { return }
+        let before = contentSize
+        contentSize = size
+        guard isOpen, !isResizing else { return }
+        isResizing = true
+        // This arrives from the middle of a layout. Moving the glass there would lay out the whole window a second time.
+        DispatchQueue.main.async { [self] in
+            isResizing = false
+            guard isOpen else { return }
+            edges.go(to: open, over: Self.resizing, lean: 0)
+            play()
+            fit(open, from: before)
+        }
+    }
+
+    private var isResizing = false
+
+    /// There's more or less to show beside the notch.
+    func barChanged() {
+        if !isOpen { edges.go(to: closed, over: 0.3, lean: 0) }
+        placeWings()
+        // Even halfway through a movement, which was worked out for wings of another width.
+        play()
+    }
+
+    /// The status beside the notch slips behind it, and out again.
+    func tuck(_ amount: Double, over duration: Double) {
+        guard amount != tucked else { return }
+        tucked = amount
+        for view in [left, right] { fade(view.layer, to: Float(max(0, 1 - amount * 1.3)), over: duration) }
+        // The hardware covers the last of it, but recordings of the screen would still show a black shape.
+        if !isOpen { fade(clip.layer, to: Float(min(1, (1 - amount) * 4)), over: duration) }
+        guard !isOpen else { return }
+        edges.go(to: closed, over: duration, lean: 0)
+        play()
+    }
+
+    // MARK: The voice
+
+    func voice(isHearing: Bool, mood: VoiceGlow.Mood) {
+        glow.isStill = isStill
+        glow.mood = mood
+        guard isHearing != self.isHearing else { return }
+        self.isHearing = isHearing
+        if isHearing { still { glow.isHidden = false } }
+        fade(glow.layer, to: isHearing ? 1 : 0, over: 0.35)
+        if isOpen { shade(isSolid: false, over: 0.35) }
+        guard !isHearing else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in if let self, !self.isHearing { self.glow.isHidden = true } }
+    }
+
+    // MARK: Drawing
+
+    private func still(_ change: () -> Void) {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        change()
+        CATransaction.commit()
+    }
+
+    /// Hands the way from here to there to macOS.
+    private func play() {
+        let steps = isStill ? [edges.target] : edges.steps(), duration = Double(steps.count - 1) / Edges.rate, top = bounds.maxY
+        let wing = model.wingWidth
+        func animate(_ layer: CALayer?, _ key: String, _ values: [Any]) {
+            guard let layer else { return }
+            guard steps.count > 1 else { layer.removeAnimation(forKey: key); return }
+            let animation = CAKeyframeAnimation(keyPath: key)
+            animation.values = values
+            animation.duration = duration
+            animation.calculationMode = .linear
+            animation.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
+            layer.add(animation, forKey: key)
+        }
+        still {
+            let paths = steps.map { $0.path(top: top) }
+            shape.path = paths.last
+            animate(shape, "path", paths)
+            for (view, x) in [(left, { (s: Outline) in s.left }), (right, { (s: Outline) in s.right - wing })] {
+                view.setFrameOrigin(NSPoint(x: x(steps.last!), y: top - model.notchSize.height))
+                guard let layer = view.layer else { continue }
+                let anchor = layer.anchorPoint.x * layer.bounds.width
+                animate(layer, "position.x", steps.map { x($0) + anchor })
+            }
+            glow.frame = glowFrame
+            if let layer = glow.layer { animate(layer, "position.y", steps.map { top - $0.height + layer.anchorPoint.y * layer.bounds.height }) }
+        }
+    }
+
+    private var glowFrame: NSRect {
+        let open = open
+        return NSRect(x: open.left - Self.flare, y: bounds.maxY - edges.target.height, width: open.right - open.left + Self.flare * 2, height: VoiceGlow.height)
+    }
+
+    private func placeWings() {
+        let wing = model.wingWidth, height = model.notchSize.height, x = edges.target
+        still {
+            for view in [left, right] { view.isHidden = wing == 0 }
+            guard wing > 0 else { return }
+            left.frame = NSRect(x: x.left, y: bounds.maxY - height, width: wing, height: height)
+            right.frame = NSRect(x: x.right - wing, y: bounds.maxY - height, width: wing, height: height)
+        }
+    }
+
+    /// Glass and shade as large as the open panel. They stay that way while it opens and closes; the shape uncovers them.
+    private func fit(_ size: Outline, from before: CGSize? = nil) {
+        // Reaches above the screen, so only the bottom corners show.
+        let above: CGFloat = 60
+        let frame = NSRect(x: size.left, y: bounds.maxY - size.height, width: size.right - size.left, height: size.height + above)
+        let area = NSRect(x: size.left - Self.flare, y: bounds.maxY - size.height, width: size.right - size.left + Self.flare * 2, height: size.height)
+        guard glass.frame != frame || shade.frame != area else { return }
+        let layers = before == nil || isStill ? [] : (glass.layer.map(Self.all) ?? []) + [shadeView.layer!, shade]
+        let old = layers.map { ($0.presentation() ?? $0).bounds }, places = layers.map { ($0.presentation() ?? $0).position }
+        still {
+            glass.frame = frame
+            shadeView.frame = area
+            shade.frame = shadeView.bounds
+            // Solid beside the notch, then see-through.
+            let start = Double(model.notchSize.height / max(1, area.height))
+            shade.locations = [0, NSNumber(value: start), NSNumber(value: start + (1 - start) * 0.35), 1]
+            if #available(macOS 26.0, *) { (glass as? TunedGlassView)?.settle() }
+        }
+        // The glass is a stack of layers that only fit together when all of them move alike.
+        let spring = Spring(duration: Self.resizing, bounce: 0), count = Int(Self.resizing * 1.6 * Edges.rate)
+        let progress = (0...count).map { $0 == count ? 1 : spring.value(target: 1.0, initialVelocity: 0, time: Double($0) / Edges.rate) }
+        for (index, layer) in layers.enumerated() where layer.superlayer != nil {
+            let from = old[index], to = layer.bounds, at = places[index], place = layer.position
+            func add(_ key: String, _ values: [Any]) {
+                let animation = CAKeyframeAnimation(keyPath: key)
+                animation.values = values
+                animation.duration = Double(count) / Edges.rate
+                layer.add(animation, forKey: "size." + key)
+            }
+            if from != to {
+                add("bounds", progress.map { NSValue(rect: NSRect(x: from.minX + (to.minX - from.minX) * $0, y: from.minY + (to.minY - from.minY) * $0,
+                                                                  width: from.width + (to.width - from.width) * $0, height: from.height + (to.height - from.height) * $0)) })
+            }
+            if at != place { add("position", progress.map { NSValue(point: NSPoint(x: at.x + (place.x - at.x) * $0, y: at.y + (place.y - at.y) * $0)) }) }
+        }
+    }
+
+    private static func all(_ layer: CALayer) -> [CALayer] { [layer] + (layer.sublayers ?? []).flatMap(all) }
+
+    /// Black like the notch as it leaves and arrives there. Clear enough otherwise for the glass to bend what's behind it, but darker
+    /// while listening, where light only shows against the dark.
+    private func colors(isSolid: Bool) -> [CGColor] {
+        let (middle, end) = isSolid ? (1, 1) : isHearing ? (0.92, 0.8) : (0.6, 0.3)
+        return [1, 1, middle, end].map { CGColor(gray: 0, alpha: $0) }
+    }
+
+    private func shade(isSolid: Bool, over duration: Double) {
+        let from = (shade.presentation() ?? shade).colors
+        still { shade.colors = colors(isSolid: isSolid) }
+        guard !isStill else { return }
+        let animation = CABasicAnimation(keyPath: "colors")
+        animation.fromValue = from
+        animation.duration = duration
+        animation.timingFunction = CAMediaTimingFunction(name: .easeOut)
+        shade.add(animation, forKey: "colors")
+    }
+
+    private func fade(_ layer: CALayer?, to value: Float, over duration: Double) {
+        guard let layer else { return }
+        let from = (layer.presentation() ?? layer).opacity
+        still { layer.opacity = value }
+        let animation = CABasicAnimation(keyPath: "opacity")
+        animation.fromValue = from
+        animation.duration = duration
+        animation.timingFunction = CAMediaTimingFunction(name: .easeOut)
+        layer.add(animation, forKey: "opacity")
+    }
+
+    /// The content melts into the panel, and out of it.
+    private func reveal(_ isShown: Bool, over duration: Double) {
+        guard let layer = stage.layer else { return }
+        fade(layer, to: isShown ? 1 : 0, over: duration)
+        guard !isStill else { return }
+        func scaled(_ scale: CGFloat) -> CATransform3D {
+            // From the top middle, whatever the layer's own anchor is.
+            let x = (0.5 - layer.anchorPoint.x) * bounds.width, y = (1 - layer.anchorPoint.y) * bounds.height - model.notchSize.height
+            return CATransform3DConcat(CATransform3DConcat(CATransform3DMakeTranslation(-x, -y, 0), CATransform3DMakeScale(scale, scale, 1)), CATransform3DMakeTranslation(x, y, 0))
+        }
+        let from = layer.animation(forKey: "scale") == nil ? scaled(isShown ? 0.94 : 1) : (layer.presentation() ?? layer).transform
+        let zoom = CABasicAnimation(keyPath: "transform")
+        zoom.fromValue = from
+        zoom.toValue = scaled(isShown ? 1 : 0.94)
+        zoom.duration = duration * 1.3
+        zoom.timingFunction = CAMediaTimingFunction(controlPoints: 0.2, 0.8, 0.2, 1)
+        layer.add(zoom, forKey: "scale")
+        guard let type = NSClassFromString("CAFilter") as? NSObject.Type,
+              let blur = type.perform(NSSelectorFromString("filterWithType:"), with: "gaussianBlur")?.takeUnretainedValue() as? NSObject else { return }
+        let start = layer.animation(forKey: "blur") == nil ? (isShown ? 10 : 0) : (layer.presentation() ?? layer).value(forKeyPath: "filters.melt.inputRadius") as? Double ?? 0
+        blur.setValue("melt", forKey: "name")
+        blur.setValue(0, forKey: "inputRadius")
+        still { layer.filters = [blur] }
+        let melt = CABasicAnimation(keyPath: "filters.melt.inputRadius")
+        melt.fromValue = start
+        melt.toValue = isShown ? 0 : 10
+        melt.duration = duration
+        melt.timingFunction = CAMediaTimingFunction(name: .easeOut)
+        layer.add(melt, forKey: "blur")
+        // Blurring by nothing still costs something on every frame.
+        let current = closings
+        DispatchQueue.main.asyncAfter(deadline: .now() + duration + 0.05) { [weak self] in
+            guard let self, current == closings else { return }
+            still { layer.filters = nil }
+        }
+    }
+}
+
+/// Where the shape is at one moment, from the top of the screen down.
+struct Outline: Equatable {
+    var left: CGFloat, right: CGFloat, height: CGFloat, radius: CGFloat
+
+    /// Always the same number of points, so that one can turn into another.
+    func path(top: CGFloat) -> CGPath {
+        let flare = NotchShape.flare
+        let rect = CGRect(x: left - flare, y: 0, width: right - left + flare * 2, height: height)
+        var flip = CGAffineTransform(a: 1, b: 0, c: 0, d: -1, tx: 0, ty: top)
+        let path = NotchShape(bottomRadius: radius).path(in: rect).cgPath
+        return path.copy(using: &flip) ?? path
+    }
+}
+
+/// Four springs. A new target takes over from wherever they are, at the speed they have.
+@MainActor
+struct Edges {
+    static let rate = 60.0
+    private struct One {
+        var from: Double, target: Double, speed = 0.0, spring = Spring(duration: 0.3, bounce: 0)
+
+        func value(_ time: Double) -> Double { from + spring.value(target: target - from, initialVelocity: speed, time: time) }
+        func velocity(_ time: Double) -> Double { spring.velocity(target: target - from, initialVelocity: speed, time: time) }
+        mutating func go(to new: Double, over duration: Double, after time: Double) {
+            (from, speed) = (value(time), velocity(time))
+            target = new
+            spring = Spring(duration: duration, bounce: 0)
+        }
+    }
+
+    private var left: One, right: One, height: One, radius: One
+    private var start = 0.0, length = 0.0
+    private(set) var target: Outline
+
+    init(_ outline: Outline) {
+        target = outline
+        left = One(from: outline.left, target: outline.left)
+        right = One(from: outline.right, target: outline.right)
+        height = One(from: outline.height, target: outline.height)
+        radius = One(from: outline.radius, target: outline.radius)
+    }
+
+    /// Positive `lean` has the right side go ahead of the left.
+    mutating func go(to outline: Outline, over duration: Double, lean: Double) {
+        let now = CACurrentMediaTime(), time = min(now - start, 10)
+        left.go(to: outline.left, over: duration * (1 + 0.3 * lean), after: time)
+        right.go(to: outline.right, over: duration * (1 - 0.3 * lean), after: time)
+        height.go(to: outline.height, over: duration, after: time)
+        radius.go(to: outline.radius, over: duration, after: time)
+        target = outline
+        start = now
+        // Within a fraction of a point by then.
+        length = duration * (1 + 0.3 * abs(lean)) * 1.7
+    }
+
+    var remaining: Double { max(0, start + length - CACurrentMediaTime()) }
+
+    /// The rest of the way, evenly spaced.
+    func steps() -> [Outline] {
+        let gone = CACurrentMediaTime() - start, count = Int((remaining * Self.rate).rounded(.up))
+        guard count > 0 else { return [target] }
+        return (0..<count).map { step in
+            let time = gone + Double(step) / Self.rate
+            return Outline(left: left.value(time), right: right.value(time), height: height.value(time), radius: max(0, radius.value(time)))
+        } + [target]
+    }
+}

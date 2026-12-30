@@ -2,8 +2,8 @@ import AppKit
 import NotchCore
 
 /// One conversation with the assistant, from the shortcut being pressed to the panel closing.
-@MainActor
-final class AssistantModel: ObservableObject {
+@MainActor @Observable
+final class AssistantModel {
     enum Phase: Equatable {
         case ready
         case listening
@@ -24,66 +24,83 @@ final class AssistantModel: ObservableObject {
         var pictures: [Picture] = []
     }
 
-    @Published private(set) var isOpen = false
-    @Published private(set) var phase = Phase.ready
-    @Published var draft = ""
-    @Published private(set) var messages: [Message] = []
+    private(set) var isOpen = false { didSet { if isOpen != oldValue { onOpen(isOpen) } } }
+    private(set) var phase = Phase.ready { didSet { if phase != oldValue { onVoice() } } }
+    var draft = ""
+    private(set) var messages: [Message] = []
     /// Pictures waiting to go with the next message.
-    @Published private(set) var attachments: [Picture] = []
-    @Published private(set) var problem: String?
-    @Published private(set) var level = 0.0
-    @Published private(set) var confirmation: Confirmation?
+    private(set) var attachments: [Picture] = []
+    private(set) var problem: String?
+    private(set) var confirmation: Confirmation?
     /// Something asked for can't be done until this is turned on.
-    @Published private(set) var permission: Permission?
+    private(set) var permission: Permission?
     /// Text by other people, such as web results or a call, has entered this conversation.
-    private(set) var hasOutsideText = false
-    var collapse: () -> Void = {}
+    @ObservationIgnored private(set) var hasOutsideText = false
+    @ObservationIgnored var collapse: () -> Void = {}
+    @ObservationIgnored var onOpen: (_ isOpen: Bool) -> Void = { _ in }
+    @ObservationIgnored var onCall: (_ isInCall: Bool) -> Void = { _ in }
+    /// Who's talking, or whether anyone is, changed.
+    @ObservationIgnored var onVoice: () -> Void = {}
     /// Names the user is likely to say.
-    var words: () -> [String] = { [] }
+    @ObservationIgnored var words: () -> [String] = { [] }
 
     /// Starts serving tools and returns the socket's path.
-    var socket: () throws -> String = { throw CocoaError(.fileNoSuchFile) }
-    var directory = FileManager.default.temporaryDirectory
+    @ObservationIgnored var socket: () throws -> String = { throw CocoaError(.fileNoSuchFile) }
+    @ObservationIgnored var directory = FileManager.default.temporaryDirectory
 
     /// Carries out a plain request directly.
-    var perform: (QuickCommand) async throws -> String = { _ in throw CocoaError(.featureUnsupported) }
+    @ObservationIgnored var perform: (QuickCommand) async throws -> String = { _ in throw CocoaError(.featureUnsupported) }
     /// What happened without Claude since its last turn, so it can follow the conversation.
-    private var untold: [String] = []
+    @ObservationIgnored private var untold: [String] = []
 
     private let listener = Listener()
     private let speaker = Speaker()
-    private var process: ClaudeProcess?
-    private var location: (executable: String, path: String)?
-    private var isSpeaking = false
+    @ObservationIgnored private var process: ClaudeProcess?
+    @ObservationIgnored private var location: (executable: String, path: String)?
+    @ObservationIgnored private var isSpeaking = false
     /// Claude is answering, so the next finished event belongs to it.
-    private var isAnswering = false
+    @ObservationIgnored private var isAnswering = false
     /// Answers that were interrupted and still have to end.
-    private var stale = 0
+    @ObservationIgnored private var stale = 0
 
-    /// Talking back and forth, like a phone call.
-    @Published private(set) var isInCall = false
+    /// Answers are text. With this on, they're also spoken while the user talks to it.
+    var readsAloud = UserDefaults.standard.bool(forKey: "readsAloud") {
+        didSet { UserDefaults.standard.set(readsAloud, forKey: "readsAloud") }
+    }
+    /// The microphone is about to be on.
+    private var isStarting = false { didSet { if isStarting != oldValue { onVoice() } } }
+    /// The user is talking, or about to, so their words have the panel to themselves.
+    var isHearing: Bool { isInCall || isStarting || phase == .listening }
+
+    /// Talking back and forth, like a phone call. Lasts until the user ends it.
+    private(set) var isInCall = false { didSet { if isInCall != oldValue { onCall(isInCall); onVoice() } } }
+    @ObservationIgnored private var escape: HotKey?
     /// The latest thing said on the call, by either side.
-    @Published private(set) var caption = ""
-    @Published private(set) var isTalking = false
+    private(set) var caption = ""
+    /// The caption is an answer, to be read in full.
+    private(set) var isReply = false
+    /// Something was started that the microphone would hear, such as music.
+    @ObservationIgnored private var endsAfterReply = false
+    private(set) var isTalking = false { didSet { if isTalking != oldValue { onVoice() } } }
     let voiceLevel = VoiceLevel()
-    private var live: AnyObject?
-    private var queued = ""
-    private var lastHeard = ""
-    private var echo = ""
-    private var lastActivity = Date()
-    private var callTimer: Timer?
+    @ObservationIgnored private var live: AnyObject?
+    @ObservationIgnored private var queued = ""
+    @ObservationIgnored private var lastHeard = ""
+    @ObservationIgnored private var echo = ""
+    @ObservationIgnored private var lastActivity = Date()
+    @ObservationIgnored private var callTimer: Timer?
     /// Said since the user's last words, whether or not Claude has started to answer.
-    private var hasReplied = false
-    var memory: () -> String = { "" }
-    var glance: () async -> String = { "" }
-    var stopActions: () -> Void = {}
+    @ObservationIgnored private var hasReplied = false
+    @ObservationIgnored var memory: () -> String = { "" }
+    @ObservationIgnored var glance: () async -> String = { "" }
+    @ObservationIgnored var stopActions: () -> Void = {}
     /// Bumped whenever earlier asynchronous work should no longer count.
-    private var turn = 0
-    private var expiry: Timer?
+    @ObservationIgnored private var turn = 0
+    @ObservationIgnored private var expiry: Timer?
 
     init() {
         listener.onText = { [weak self] in self?.draft = $0 }
-        listener.onLevel = { [weak self] in self?.level = $0 }
+        listener.onLevel = { [weak self] in self?.voiceLevel.value = $0 }
         listener.onEnd = { [weak self] heard in
             guard let self, phase == .listening else { return }
             phase = .ready
@@ -94,14 +111,22 @@ final class AssistantModel: ObservableObject {
 
     // MARK: Opening and closing
 
-    /// The shortcut: start talking, or hang up.
+    /// The shortcut: start talking, or stop.
     func shortcutPressed() {
-        if isInCall { close(); return }
-        if #available(macOS 26.0, *) { startCall(); return }
-        if phase == .listening { close(); return }
-        open()
-        listen()
+        if isHearing { showChat(); return }
+        talk()
     }
+
+    /// Stays with talking until Escape. Before macOS 26 it takes one question at a time.
+    func talk() {
+        if #available(macOS 26.0, *) { startCall() } else {
+            open()
+            listen()
+        }
+    }
+
+    /// Goes away once the answer has been seen.
+    func endSoon() { endsAfterReply = isInCall }
 
     func open() {
         expiry?.invalidate()
@@ -124,8 +149,8 @@ final class AssistantModel: ObservableObject {
         isOpen = false
         draft = ""
         attachments = []
-        // Reopening soon continues the same conversation.
-        expiry = Timer.scheduledTimer(withTimeInterval: 300, repeats: false) { [weak self] _ in
+        // Reopening soon continues the same conversation. Claude takes about as much memory as Notch itself, so it doesn't stay for long.
+        expiry = Timer.scheduledTimer(withTimeInterval: 60, repeats: false) { [weak self] _ in
             MainActor.assumeIsolated { self?.endConversation() }
         }
     }
@@ -171,8 +196,16 @@ final class AssistantModel: ObservableObject {
         stopVoice()
         if case .busy = phase { turn += 1; interrupt(); phase = .ready }
         isInCall = true
+        // The panel leaves typing to the app in use, so Escape has to reach it from anywhere. Only during a call.
+        escape = HotKey(key: 53, modifiers: 0) { [weak self] in
+            // Not from inside the shortcut's own handler, which this removes.
+            DispatchQueue.main.async { self?.showChat() }
+        }
         caption = ""
+        isReply = false
+        endsAfterReply = false
         queued = ""
+        lastHeard = ""
         problem = nil
         lastActivity = Date()
         turn += 1
@@ -204,6 +237,7 @@ final class AssistantModel: ObservableObject {
     private func endCall() {
         guard isInCall else { return }
         isInCall = false
+        escape = nil
         isTalking = false
         callTimer?.invalidate()
         callTimer = nil
@@ -218,6 +252,8 @@ final class AssistantModel: ObservableObject {
     private func say(_ text: String) {
         hasReplied = true
         caption = text
+        isReply = true
+        guard readsAloud else { return }
         isTalking = true
         speaker.add(text + "\n")
     }
@@ -236,7 +272,7 @@ final class AssistantModel: ObservableObject {
         lastHeard = text
         guard speaker.isSpeaking else {
             lastActivity = Date()
-            if !text.isEmpty { caption = text }
+            if !text.isEmpty { caption = text; isReply = false }
             return
         }
         let new = LiveTalk.removingEcho(text, of: speaker.said)
@@ -245,6 +281,7 @@ final class AssistantModel: ObservableObject {
         echo = speaker.said
         speaker.stop()
         caption = new
+        isReply = false
     }
 
     private func said(_ heard: String) {
@@ -280,7 +317,16 @@ final class AssistantModel: ObservableObject {
     private func sendQueued() {
         guard isInCall else { return }
         phase = .listening
-        guard !queued.isEmpty else { return }
+        lastActivity = Date()
+        guard !queued.isEmpty else {
+            guard endsAfterReply else { return }
+            endsAfterReply = false
+            let current = turn
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.8) { [weak self] in
+                if let self, current == turn, isInCall { close() }
+            }
+            return
+        }
         draft = queued
         queued = ""
         phase = .ready
@@ -307,7 +353,8 @@ final class AssistantModel: ObservableObject {
     private func stopVoice() {
         listener.stop()
         speaker.stop()
-        level = 0
+        voiceLevel.value = 0
+        isStarting = false
     }
 
     func readOutsideText() { hasOutsideText = true }
@@ -319,9 +366,11 @@ final class AssistantModel: ObservableObject {
         stopVoice()
         problem = nil
         draft = ""
+        isStarting = true
         turn += 1
         let current = turn
         Task {
+            defer { if current == turn { isStarting = false } }
             let allowed = await SystemPrompt.allowing { await Listener.requestAccess() }
             guard current == turn, isOpen else { return }
             do {
@@ -337,9 +386,26 @@ final class AssistantModel: ObservableObject {
         }
     }
 
+    /// Stops listening and shows what was said, with words that weren't sent yet in the field. An answer on its way still arrives.
+    func showChat() {
+        guard isHearing else { return }
+        let unsent = isInCall ? (queued.isEmpty ? lastHeard : queued) : draft
+        if isInCall {
+            speaker.stop()
+            isSpeaking = false
+            endCall()
+            // After a failure, the question is still there to try again.
+            if !unsent.isEmpty { draft = unsent }
+        } else { typed(unsent) }
+        // Nothing to show.
+        if messages.isEmpty, draft.isEmpty, attachments.isEmpty, problem == nil { close() }
+    }
+
     /// Typing takes over from talking.
     func typed(_ text: String) {
-        if phase == .listening {
+        if isHearing {
+            // Also when the microphone isn't on yet.
+            turn += 1
             stopVoice()
             phase = .ready
         }
@@ -355,7 +421,7 @@ final class AssistantModel: ObservableObject {
         stopVoice()
         turn += 1
         let current = turn, images = attachments.map(\.jpeg)
-        isSpeaking = spoken
+        isSpeaking = spoken && readsAloud
         messages = messages.suffix(38) + [Message(isUser: true, text: text, pictures: attachments)]
         draft = ""
         attachments = []
@@ -399,12 +465,12 @@ final class AssistantModel: ObservableObject {
             do {
                 try await prepare()
                 guard current == turn else { return }
-                do { try process?.send(text, isDictated: spoken, isCall: isInCall, images: images, screen: screen, window: window); isAnswering = true } catch {
+                do { try process?.send(text, isDictated: spoken, isCall: isInCall && readsAloud, images: images, screen: screen, window: window); isAnswering = true } catch {
                     // It quit while idle. One fresh start is worth trying.
                     stopProcess()
                     try await prepare()
                     guard current == turn else { return }
-                    try process?.send(text, isDictated: spoken, isCall: isInCall, images: images, screen: screen, window: window)
+                    try process?.send(text, isDictated: spoken, isCall: isInCall && readsAloud, images: images, screen: screen, window: window)
                     isAnswering = true
                 }
             } catch {
@@ -451,7 +517,7 @@ final class AssistantModel: ObservableObject {
             if name == "WebSearch" { hasOutsideText = true }
             phase = .busy(Assistant.status(forTool: name))
             // On a call, silence while something is being done sounds like a dropped line.
-            if isInCall, !hasReplied { say("On it.") }
+            if isInCall, readsAloud, !hasReplied { say("On it.") }
         case .finished(let error):
             if let error { fail(error); return }
             phase = .ready
@@ -470,9 +536,13 @@ final class AssistantModel: ObservableObject {
             speaker.add(text)
             if isInCall, !text.allSatisfy(\.isWhitespace) {
                 hasReplied = true
+                isReply = true
                 caption = messages.last?.text.components(separatedBy: "\n").last { !$0.isEmpty } ?? ""
                 isTalking = true
             }
+        } else if isInCall, let answer = messages.last, !answer.isUser {
+            caption = answer.text
+            isReply = true
         }
     }
 
@@ -504,7 +574,7 @@ final class AssistantModel: ObservableObject {
     func confirm(_ question: String, button: String) async -> Bool {
         guard isOpen else { return false }
         resolve(false)
-        if isInCall { say(question.replacingOccurrences(of: "\n", with: " ") + " Say yes or no.") }
+        if isInCall, readsAloud { say(question.replacingOccurrences(of: "\n", with: " ") + " Say yes or no.") }
         return await withCheckedContinuation {
             confirmation = Confirmation(question: question, button: button, answer: $0)
         }

@@ -9,29 +9,49 @@ struct Picture: Identifiable, Equatable {
 
     static func == (a: Picture, b: Picture) -> Bool { a.id == b.id }
 
+    /// Decoded once, at the size that's needed. A photo at full size would take a hundred times the memory.
+    private static func load(_ source: CGImageSource?, longSide: Int) -> CGImage? {
+        guard let source else { return nil }
+        return CGImageSourceCreateThumbnailAtIndex(source, 0, [
+            kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: longSide, kCGImageSourceShouldCache: false,
+        ] as CFDictionary)
+    }
+
     /// Claude's cost for an image grows with its area, up to about 1500 pixels on the long side.
     init?(_ image: CGImage, longSide: CGFloat = 1400) {
         let scale = min(1, longSide / CGFloat(max(image.width, image.height)))
         let width = max(1, Int(CGFloat(image.width) * scale)), height = max(1, Int(CGFloat(image.height) * scale))
-        guard let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
-                                      space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { return nil }
-        context.interpolationQuality = .high
-        context.setFillColor(.white)
-        context.fill(CGRect(x: 0, y: 0, width: width, height: height))
-        context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
-        guard let small = context.makeImage(),
-              let data = NSBitmapImageRep(cgImage: small).representation(using: .jpeg, properties: [.compressionFactor: 0.7]) else { return nil }
+        // Each copy of the pixels is several megabytes, so there's only one, and only when something has to change.
+        let data = autoreleasepool { () -> Data? in
+            var final = image
+            if scale < 1 || ![.none, .noneSkipLast, .noneSkipFirst].contains(image.alphaInfo) {
+                guard let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+                                              space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { return nil }
+                context.interpolationQuality = .high
+                context.setFillColor(.white)
+                context.fill(CGRect(x: 0, y: 0, width: width, height: height))
+                context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+                guard let small = context.makeImage() else { return nil }
+                final = small
+            }
+            let data = NSMutableData()
+            guard let output = CGImageDestinationCreateWithData(data, "public.jpeg" as CFString, 1, nil) else { return nil }
+            CGImageDestinationAddImage(output, final, [kCGImageDestinationLossyCompressionQuality: 0.7] as CFDictionary)
+            return CGImageDestinationFinalize(output) ? data as Data : nil
+        }
+        guard let data, let shown = Self.load(CGImageSourceCreateWithData(data as CFData, nil), longSide: 440) else { return nil }
         jpeg = data
-        preview = NSImage(cgImage: small, size: NSSize(width: width, height: height))
+        preview = NSImage(cgImage: shown, size: NSSize(width: width, height: height))
     }
 
     init?(file: URL) {
-        guard let source = CGImageSourceCreateWithURL(file as CFURL, nil), let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else { return nil }
+        guard let image = Self.load(CGImageSourceCreateWithURL(file as CFURL, nil), longSide: 1400) else { return nil }
         self.init(image)
     }
 
     init?(data: Data) {
-        guard let source = CGImageSourceCreateWithData(data as CFData, nil), let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else { return nil }
+        guard let image = Self.load(CGImageSourceCreateWithData(data as CFData, nil), longSide: 1400) else { return nil }
         self.init(image)
     }
 

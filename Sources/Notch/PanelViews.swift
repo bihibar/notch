@@ -4,33 +4,31 @@ import SwiftUI
 
 /// The Mac's resources in one line.
 struct UsageRow: View {
-    @ObservedObject var model: AppModel
+    let model: AppModel
 
     var body: some View {
         let usage = model.usage
         HStack(spacing: 0) {
             item("memorychip", usage.memory.map { Format.percent($0.fraction) }, "Memory",
-                 usage.memory.map { "\(Format.memory($0.used)) of \(Format.memory($0.total))" })
+                 usage.memory.map { "\(Format.memory($0.used)) of \(Format.memory($0.total))" }, isLow: (usage.memory?.fraction ?? 0) > 0.95)
             Spacer(minLength: 4)
             item("cpu", usage.cpu.map(Format.percent), "CPU", usage.cpu.map(Format.percent))
             Spacer(minLength: 4)
             item("internaldrive", usage.disk.map { Format.percent($0.fraction) }, "Disk",
-                 usage.disk.map { "\(Format.disk($0.used)) of \(Format.disk($0.total))" })
+                 usage.disk.map { "\(Format.disk($0.used)) of \(Format.disk($0.total))" }, isLow: (usage.disk?.fraction ?? 0) > 0.95)
             Spacer(minLength: 4)
             item("arrow.down", usage.download.map(Format.rate), "Network",
                  usage.download.map { "\(Format.rate($0)) down, \(Format.rate(usage.upload ?? 0)) up" })
             if let battery = usage.battery {
                 Spacer(minLength: 4)
                 item(battery.isPluggedIn ? "battery.100percent.bolt" : "battery.75percent", Format.percent(battery.fraction), "Battery",
-                     Format.percent(battery.fraction) + (battery.isCharging ? ", charging" : ""))
+                     Format.percent(battery.fraction) + (battery.isCharging ? ", charging" : ""), isLow: battery.fraction <= 0.2 && !battery.isPluggedIn)
             }
             Spacer(minLength: 4)
-            Button { model.page = model.page == .settings ? .home : .settings } label: {
+            Button { model.page = .settings } label: {
                 Image(systemName: "gearshape.fill").frame(width: 24, height: 24).contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .opacity(model.assistant.isOpen ? 0 : 1)
-            .disabled(model.assistant.isOpen)
             .accessibilityLabel("Settings")
             .help("Settings")
         }
@@ -39,12 +37,13 @@ struct UsageRow: View {
         .lineLimit(1)
     }
 
-    private func item(_ symbol: String, _ value: String?, _ name: String, _ detail: String?) -> some View {
+    private func item(_ symbol: String, _ value: String?, _ name: String, _ detail: String?, isLow: Bool = false) -> some View {
         HStack(spacing: 4) {
             Image(systemName: symbol).imageScale(.small)
             Text(value ?? "–").monospacedDigit()
         }
         .fixedSize()
+        .foregroundStyle(isLow ? AnyShapeStyle(.orange) : AnyShapeStyle(.secondary))
         .help("\(name): \(detail ?? "not known yet")")
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(name)
@@ -54,36 +53,54 @@ struct UsageRow: View {
 
 /// Everything at a glance, above the field.
 struct HomeView: View {
-    @ObservedObject var model: AppModel
+    let model: AppModel
     @ObservedObject var calls: CallsModel
+    @State private var showsAll = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             ForEach(model.ringing) { timer in
                 HStack {
-                    Label("\(timer.label) is done", systemImage: "bell.fill").font(.headline)
+                    Label(timer.alarm == nil ? "\(timer.label) is done" : timer.label, systemImage: timer.alarm == nil ? "bell.fill" : "alarm.fill")
+                        .font(.headline).lineLimit(1)
                     Spacer()
+                    if timer.alarm != nil { Button("Snooze") { model.snooze(timer) }.glassButtons() }
                     Button("Stop") { model.dismissRinging() }.prominentGlassButton()
                 }
             }
             CallSection(calls: calls)
+            MediaRow(media: model.media)
             if let error = model.connectError {
                 Label(error, systemImage: "exclamationmark.triangle.fill").font(.callout).symbolRenderingMode(.multicolor)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            let sessions = model.allSessions
+            let sessions = model.allSessions, shown = showsAll ? 12 : sessions.count == 5 ? 5 : 4
             if !sessions.isEmpty {
-                VStack(alignment: .leading, spacing: 10) {
-                    ForEach(sessions.prefix(4)) { session in
-                        Button { model.openChat(session) } label: { SessionRow(session: session).contentShape(Rectangle()) }
-                            .buttonStyle(.plain)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Agents").font(.caption.weight(.semibold)).foregroundStyle(.secondary).padding(.bottom, 4)
+                    ForEach(sessions.prefix(shown)) { session in
+                        Button { model.openChat(session) } label: { SessionRow(session: session) }
+                            .buttonStyle(RowButton())
                             .help("Open its chat")
                     }
-                    if sessions.count > 4 { Text("\(sessions.count - 4) more").font(.caption).foregroundStyle(.secondary) }
+                    if sessions.count > shown, !showsAll {
+                        Button { showsAll = true } label: {
+                            Text("\(sessions.count - shown) more").font(.callout).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                        .buttonStyle(RowButton())
+                    }
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .modifier(PanelSection())
             }
-            ForEach(model.timers) { TimerRow(timer: $0, cancel: model.cancel) }
-            if !model.conductor.workspaces.isEmpty { recentWorkspaces }
+            if !model.timers.isEmpty {
+                VStack(alignment: .leading, spacing: 10) {
+                    ForEach(model.timers.prefix(3)) { TimerRow(timer: $0, cancel: model.cancel) }
+                    if model.timers.count > 3 { Text("\(model.timers.count - 3) more timers and alarms").font(.caption).foregroundStyle(.secondary) }
+                }
+                .modifier(PanelSection())
+            }
+            if !model.conductor.workspaces.isEmpty { recentWorkspaces.modifier(PanelSection()) }
             AskButton(assistant: model.assistant)
         }
     }
@@ -186,7 +203,7 @@ struct FittedHeight: Layout {
 }
 
 struct ConductorPage: View {
-    @ObservedObject var model: AppModel
+    let model: AppModel
     @State private var openRepo: String?
 
     var body: some View {
@@ -225,11 +242,30 @@ struct ConductorPage: View {
     }
 }
 
+/// A row that lights up under the pointer, so it's clear it can be clicked.
+private struct RowButton: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View { Row(configuration: configuration) }
+
+    private struct Row: View {
+        let configuration: Configuration
+        @State private var isHovered = false
+
+        var body: some View {
+            configuration.label
+                .padding(.horizontal, 8)
+                .padding(.vertical, 5)
+                .background(.white.opacity(configuration.isPressed ? 0.18 : isHovered ? 0.1 : 0), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .contentShape(Rectangle())
+                .padding(.horizontal, -8)
+                .onHover { isHovered = $0 }
+        }
+    }
+}
+
 private struct WorkspaceRow: View {
     let workspace: ConductorWorkspace
     let showsRepo: Bool
     let open: () -> Void
-    @State private var isHovered = false
 
     var body: some View {
         Button(action: open) {
@@ -238,14 +274,9 @@ private struct WorkspaceRow: View {
                 Spacer(minLength: 8)
                 Text(showsRepo ? workspace.repo : age).font(.callout).foregroundStyle(.secondary).lineLimit(1)
             }
-            .padding(.horizontal, 8)
-            .frame(minHeight: 28)
-            .background(.white.opacity(isHovered ? 0.12 : 0), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-            .contentShape(Rectangle())
+            .frame(minHeight: 18)
         }
-        .buttonStyle(.plain)
-        .padding(.horizontal, -8)
-        .onHover { isHovered = $0 }
+        .buttonStyle(RowButton())
         .help("Open in Conductor")
     }
 
@@ -256,7 +287,7 @@ private struct WorkspaceRow: View {
 
 /// One running session: its chat has been opened in its own app, and a message can go there from here.
 struct ChatPage: View {
-    @ObservedObject var model: AppModel
+    @Bindable var model: AppModel
     let chat: AppModel.Chat
 
     var body: some View {
@@ -301,9 +332,12 @@ struct ChatPage: View {
 }
 
 struct SettingsPage: View {
-    @ObservedObject var model: AppModel
+    let model: AppModel
     @ObservedObject var calls: CallsModel
-    @State private var opensAtLogin = SMAppService.mainApp.status == .enabled
+    let isShown: Bool
+    @State private var readsAloud = UserDefaults.standard.bool(forKey: "readsAloud")
+    @State private var hasClock = true
+    @State private var opensAtLogin = AtLogin.last
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -314,10 +348,26 @@ struct SettingsPage: View {
             if #available(macOS 26.0, *) {
                 row("Transcribe calls without asking", "Audio isn't kept. Transcripts go to Claude for notes.", $calls.isAutomatic)
             }
+            if #available(macOS 26.0, *) {
+                row("Read answers aloud", "While you talk to it. They're always shown as text.",
+                    Binding(get: { readsAloud }, set: { model.assistant.readsAloud = $0; readsAloud = $0 }))
+            }
             row("Open at login", nil, Binding(get: { opensAtLogin }, set: { on in
                 try? on ? SMAppService.mainApp.register() : SMAppService.mainApp.unregister()
-                opensAtLogin = SMAppService.mainApp.status == .enabled
+                AtLogin.last = SMAppService.mainApp.status == .enabled
+                opensAtLogin = AtLogin.last
             }))
+            .task(id: isShown) { if isShown { opensAtLogin = await AtLogin.look() } }
+            if !hasClock {
+                HStack {
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text("Use Clock for timers and alarms")
+                        Text("Add two shortcuts, once.").font(.caption).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Button("Add") { ClockApp.offer() }
+                }
+            }
             HStack {
                 Button("Call notes") {
                     try? FileManager.default.createDirectory(at: calls.directory, withIntermediateDirectories: true)
@@ -329,6 +379,14 @@ struct SettingsPage: View {
                 }
                 Spacer()
                 Button("Quit Notch") { NSApp.terminate(nil) }
+            }
+        }
+        // Again when the user comes back from adding them.
+        .task(id: isShown) {
+            while isShown, !Task.isCancelled {
+                hasClock = await ClockApp.added().count == ClockApp.Shortcut.allCases.count
+                if hasClock { return }
+                try? await Task.sleep(for: .seconds(3))
             }
         }
     }
@@ -355,5 +413,16 @@ private struct PageHeader: View {
             Spacer()
         }
         .overlay { Text(title).font(.headline).accessibilityAddTraits(.isHeader) }
+    }
+}
+
+/// Asking takes long enough to feel, so the last answer is shown until the new one is in.
+@MainActor
+private enum AtLogin {
+    static var last = true
+
+    static func look() async -> Bool {
+        last = await Task.detached { SMAppService.mainApp.status == .enabled }.value
+        return last
     }
 }

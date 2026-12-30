@@ -30,10 +30,20 @@ public struct QuickCommand: Equatable, Sendable {
             let vague: Set = ["it", "this", "that", "them", "a", "an", "my", "and", "file", "folder", "website", "page", "last", "latest", "in", "on", "new"]
             return words.isDisjoint(with: vague) && !found[0].contains(".") ? QuickCommand("open_app", ["name": found[0]]) : nil
         }
-        if let found = match(#"^(?:set |start )?(?:a |an )?(?:timer for )?(\d{1,3})[ -]?(second|sec|minute|min|hour|hr)s?(?: timer)?$"#, text), text.lowercased().contains("timer"),
-           let count = Int(found[0]), count > 0 {
+        if let found = match(#"^(?:(?:set|start|keep|make|put|give me) )?(?:a |an |the |my )?(?:(?:timer|alarm|wake me(?: up)?) (?:for after |for |in |after |of )?)?(\d{1,3})[ -]?(second|sec|minute|min|hour|hr)s?(?: (?:timer|alarm))?(?: from now)?$"#, digits(text)),
+           text.range(of: #"\b(timer|alarm|wake me)\b"#, options: [.regularExpression, .caseInsensitive]) != nil, let count = Int(found[0]), count > 0 {
             let unit = found[1].lowercased()
             return QuickCommand("set_timer", ["seconds": String(count * (unit.hasPrefix("s") ? 1 : unit.hasPrefix("m") ? 60 : 3600))])
+        }
+        if let found = match(#"^(?:(wake me(?: up)?)|(?:set |start )?(?:an |the |my )?alarm) (?:at |for )?(\d{1,2})(?::(\d\d))? ?(am|pm|a\.m|p\.m)?(?: (every ?day|daily|(?:on |every )?weekdays?))?$"#, text),
+           var hour = Int(found[1]), hour > 0, hour < 24 {
+            let half = found[3].lowercased().prefix(1)
+            // Morning or evening has to be clear.
+            guard hour > 12 ? half.isEmpty : !half.isEmpty || !found[0].isEmpty && (4...11).contains(hour) else { return nil }
+            if hour == 12 { hour = half == "p" ? 12 : 0 } else if half == "p" { hour += 12 }
+            var values = ["time": String(format: "%02d:%02d", hour, Int(found[2]) ?? 0)]
+            if !found[4].isEmpty { values["days"] = found[4].lowercased().contains("week") ? "weekdays" : "every day" }
+            return Alarm(time: values["time"]!) == nil ? nil : QuickCommand("set_alarm", values)
         }
         if let found = match(#"^remember (?:that )?(.{4,200})$"#, text), !["this", "that", "it", "when", "what", "how"].contains(found[0].lowercased().split(separator: " ")[0]) {
             return QuickCommand("remember", ["fact": found[0]])
@@ -43,7 +53,9 @@ public struct QuickCommand: Equatable, Sendable {
             return QuickCommand("save_note", ["text": found[0]])
         }
         switch text.lowercased() {
-        case "pause", "pause music", "pause the music", "stop the music": return QuickCommand("control_music", ["action": "pause"])
+        case "pause", "pause music", "pause the music", "stop the music", "pause the video", "pause this": return QuickCommand("control_music", ["action": "pause"])
+        case "play", "resume", "play music", "resume the music", "unpause": return QuickCommand("control_music", ["action": "play"])
+        case "what's playing", "whats playing", "what song is this", "what is playing": return QuickCommand("control_music", ["action": "now_playing"])
         case "next song", "next track", "skip", "skip this song": return QuickCommand("control_music", ["action": "next"])
         case "previous song", "previous track": return QuickCommand("control_music", ["action": "previous"])
         default: return nil
@@ -75,6 +87,26 @@ public struct QuickCommand: Equatable, Sendable {
             return QuickCommand("app_message", values)
         }
         return nil
+    }
+
+    /// Speech recognition writes small numbers as words: "twenty five" becomes "25".
+    static func digits(_ text: String) -> String {
+        let ones = ["one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve", "thirteen", "fourteen",
+                    "fifteen", "sixteen", "seventeen", "eighteen", "nineteen"]
+        let tens = ["twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety"]
+        var result: [String] = [], open = false
+        for word in text.replacingOccurrences(of: "-", with: " ").split(separator: " ").map(String.init) {
+            if let ten = tens.firstIndex(of: word.lowercased()) {
+                result.append(String((ten + 2) * 10))
+                open = true
+                continue
+            }
+            if let one = ones.firstIndex(of: word.lowercased()) {
+                if open, one < 9, let ten = result.popLast().flatMap({ Int($0) }) { result.append(String(ten + one + 1)) } else { result.append(String(one + 1)) }
+            } else { result.append(word) }
+            open = false
+        }
+        return result.joined(separator: " ")
     }
 
     private static func match(_ pattern: String, _ text: String) -> [String]? {

@@ -2,70 +2,53 @@ import NotchCore
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// One shape that hangs from the top of the screen: the notch, which grows to hold the details.
-struct NotchView: View {
-    static let expandedWidth: CGFloat = 380
+/// What's in the panel. `PanelShell` draws the glass behind it and uncovers it.
+struct PanelContent: View {
+    static let width: CGFloat = 380
 
-    @ObservedObject var model: AppModel
-    @ObservedObject var assistant: AssistantModel
-    @ObservedObject var calls: CallsModel
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    private static let opening = Animation.spring(duration: 0.38, bounce: 0.18)
-    /// No bounce: shrinking past the real notch and back reads as a twitch.
-    private static let closing = Animation.spring(duration: 0.3, bounce: 0)
+    let model: AppModel
+    let assistant: AssistantModel
+    let calls: CallsModel
+    /// Another page took the place of the last one.
+    let onPage: () -> Void
+    let onSize: (CGSize) -> Void
+    /// A picture is held over it.
+    @State private var isTargeted = false
 
     var body: some View {
-        let isOpen = model.isDrawn
-        VStack(spacing: 0) {
-            NotchBar(item: model.barItem, wingWidth: model.wingWidth)
-                .frame(width: isOpen ? Self.expandedWidth : model.collapsedSize.width, height: model.notchSize.height)
-            if isOpen {
-                VStack(alignment: .leading, spacing: 12) {
-                    UsageRow(model: model)
-                    // Not stacked: while one page replaces another, the panel would be as tall as both.
-                    Frozen(!model.isExpanded) { ZStack(alignment: .topLeading) {
-                        if assistant.isOpen { AskView(assistant: assistant) } else {
-                            Group {
-                                switch model.page {
-                                case .home: HomeView(model: model, calls: calls)
-                                case .conductor: ConductorPage(model: model)
-                                case .settings: SettingsPage(model: model, calls: calls)
-                                case .chat: if let chat = model.chat { ChatPage(model: model, chat: chat) }
-                                }
-                            }
-                            // The page being left goes at once; two overlapping lists can't be read.
-                            .transition(.asymmetric(insertion: .opacity, removal: .identity))
-                        }
-                    } }
-                    .equatable()
+        VStack(alignment: .leading, spacing: 12) {
+            // Only on the front page. Elsewhere it would be noise.
+            if model.showsUsage { UsageRow(model: model) }
+            // Not stacked: while one page replaces another, the panel would be as tall as both.
+            Frozen(!model.isExpanded) { Pages {
+                let page = model.page, visit = model.visits
+                if assistant.isOpen {
+                    AskView(assistant: assistant)
+                } else {
+                Kept(visit: visit, isShown: page == .home) { HomeView(model: model, calls: calls) }
+                Kept(visit: visit, isShown: page == .conductor) { ConductorPage(model: model) }
+                Kept(visit: visit, isShown: page == .settings) { SettingsPage(model: model, calls: calls, isShown: page == .settings) }
+                if page == .chat, let chat = model.chat { ChatPage(model: model, chat: chat) }
                 }
-                .padding(EdgeInsets(top: 8, leading: 18, bottom: 18, trailing: 18))
-                .glassButtons()
-                .contentShape(Rectangle())
-                .onDrop(of: [.fileURL, .image], isTargeted: nil, perform: drop)
-                .frame(width: Self.expandedWidth)
-                .fixedSize()
-                // Leaving, it's almost invisible after 0.15 s, before the shape cuts through it. The long tail is
-                // there because taking the views down costs a frame, which would show while the shape is moving.
-                .transition(model.bends ? .identity : .asymmetric(insertion: .opacity.animation(.easeOut(duration: 0.2).delay(0.05)),
-                                        removal: .opacity.animation(.timingCurve(0.1, 0.9, 0.2, 1, duration: 0.45))))
-            }
+            } }
+            .equatable()
         }
-        .onGeometryChange(for: CGSize.self) { $0.size } action: { model.panelSize = $0 }
-        .clipped()
-        .background {
-            NotchBackground(isOpen: isOpen, isSolid: model.isSolid, notchHeight: model.notchSize.height)
-                .padding(.horizontal, -NotchShape.flare)
+        .padding(EdgeInsets(top: 8, leading: 18, bottom: 18, trailing: 18))
+        .glassButtons()
+        .contentShape(Rectangle())
+        .onDrop(of: [.fileURL, .image], isTargeted: $isTargeted, perform: drop)
+        .overlay {
+            if isTargeted { RoundedRectangle(cornerRadius: 20, style: .continuous).strokeBorder(.white.opacity(0.7), lineWidth: 2).padding(8).allowsHitTesting(false) }
         }
+        .frame(width: Self.width)
+        .fixedSize()
+        .onGeometryChange(for: CGSize.self) { $0.size } action: { onSize($0) }
         // The hardware it grows out of is black, so its content is always light on dark.
         .environment(\.colorScheme, .dark)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .animation(reduceMotion || model.bends ? nil : isOpen ? Self.opening : Self.closing, value: isOpen)
-        .animation(reduceMotion ? nil : Self.opening, value: assistant.isOpen)
-        .animation(reduceMotion ? nil : .snappy(duration: 0.25), value: model.wingWidth)
-        .animation(reduceMotion ? nil : .snappy(duration: 0.25), value: assistant.phase)
-        .animation(reduceMotion ? nil : .snappy(duration: 0.25), value: model.page)
+        .onChange(of: model.page) { onPage() }
+        .onChange(of: assistant.isOpen) { onPage() }
+        .onChange(of: assistant.isHearing) { if assistant.isOpen { onPage() } }
     }
 
     /// Pictures dragged onto the notch go into the conversation.
@@ -87,6 +70,37 @@ struct NotchView: View {
     }
 }
 
+/// A page that's made when it's first needed and stays for a while, since showing it again is many times faster than making it again.
+struct Kept<Content: View>: View {
+    /// How often the panel has been opened. Pages stay only until it closes, or each opening would have to bring all of them along.
+    let visit: Int
+    let isShown: Bool
+    @ViewBuilder let content: () -> Content
+    @State private var made = -1
+
+    var body: some View {
+        Group { if isShown || made == visit { content() } }
+            .opacity(isShown ? 1 : 0)
+            .allowsHitTesting(isShown)
+            .accessibilityHidden(!isShown)
+            .layoutValue(key: Pages.IsShown.self, value: isShown)
+            .onChange(of: isShown ? visit : nil, initial: true) { if isShown { made = visit } }
+    }
+}
+
+/// Pages in the same place, only as tall as the one that's shown.
+struct Pages: Layout {
+    struct IsShown: LayoutValueKey { static let defaultValue = true }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        subviews.last { $0[IsShown.self] }?.sizeThatFits(ProposedViewSize(width: proposal.width, height: nil)) ?? .zero
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        for page in subviews { page.place(at: bounds.origin, proposal: ProposedViewSize(width: bounds.width, height: nil)) }
+    }
+}
+
 /// Holds on to what it shows, so a panel that's closing doesn't change on its way out.
 private struct Frozen<Content: View>: View, Equatable {
     let isFrozen: Bool
@@ -102,8 +116,10 @@ private struct Frozen<Content: View>: View, Equatable {
 }
 
 /// Square against the top edge with small outward curves, rounded at the bottom, like the notch itself.
-private struct NotchShape: Shape {
+struct NotchShape: Shape {
     static let flare: CGFloat = 8
+    static let openRadius: CGFloat = 28
+    static let closedRadius: CGFloat = 10
     var bottomRadius: CGFloat
 
     var animatableData: CGFloat {
@@ -126,84 +142,63 @@ private struct NotchShape: Shape {
     }
 }
 
-/// Solid black around the notch, turning into glass below it.
-private struct NotchBackground: View {
-    let isOpen: Bool
-    /// While it bends, when glass can't show what's behind it.
-    let isSolid: Bool
-    let notchHeight: CGFloat
-    /// Keeps the glass until the shape has finished closing. Removed any earlier, it would stay behind at full size and fade.
-    @State private var keepsGlass = false
+/// One side of the notch: agents, a call, a running timer, or music.
+struct WingView: View {
+    enum Side { case left, right }
+
+    let model: AppModel
+    let side: Side
 
     var body: some View {
-        let shape = NotchShape(bottomRadius: isOpen ? 28 : 10)
-        ZStack {
-            if isOpen || keepsGlass { glass(shape).transition(.identity) }
-            VStack(spacing: 0) {
-                Color.black.frame(height: notchHeight)
-                // Dark at the top to join the hardware. Clear enough below for the glass to bend what's behind it.
-                LinearGradient(stops: [
-                    .init(color: .black, location: 0),
-                    .init(color: .black.opacity(isOpen && !isSolid ? 0.6 : 1), location: 0.35),
-                    .init(color: .black.opacity(isOpen && !isSolid ? 0.3 : 1), location: 1),
-                ], startPoint: .top, endPoint: .bottom)
-            }
-            .clipShape(shape)
-        }
-        // Makes glass that has just been added grow with the shape instead of starting at full size.
-        .geometryGroup()
-        .task(id: isOpen) {
-            if !isOpen { try? await Task.sleep(for: .seconds(0.6)) }
-            if !Task.isCancelled { keepsGlass = isOpen }
-        }
-    }
-
-    /// Liquid Glass, or the standard material before macOS 26. Both honor Reduce Transparency.
-    @ViewBuilder private func glass(_ shape: NotchShape) -> some View {
-        if #available(macOS 26.0, *) {
-            // Reaches above the screen, so only the bottom corners show.
-            ClearGlass(cornerRadius: 28).padding(.horizontal, NotchShape.flare).padding(.top, -60)
-        } else {
-            Color.clear.background(.ultraThinMaterial, in: shape)
-        }
-    }
-}
-
-/// Status on either side of the notch: agents, or a running timer.
-private struct NotchBar: View {
-    let item: AppModel.BarItem?
-    let wingWidth: CGFloat
-
-    var body: some View {
-        HStack(spacing: 0) {
-            switch item {
-            case .agents(let session, let count):
-                StateIcon(state: session.state).frame(width: wingWidth)
-                Spacer(minLength: 0)
-                Text("\(count)").foregroundStyle(.secondary).frame(width: wingWidth)
-                    .accessibilityLabel("\(count) active agents. \(session.name): \(session.detail)")
-            case .timer(let timer):
-                Image(systemName: "timer").foregroundStyle(.orange).frame(width: wingWidth).accessibilityHidden(true)
-                Spacer(minLength: 0)
+        Group {
+            switch (model.bar, side) {
+            case (.agents(let state, let count, let besideMusic), .left):
+                // The count moves over to the dots while something plays.
+                HStack(spacing: 5) {
+                    StateIcon(state: state)
+                    if besideMusic { number(count) }
+                }
+            case (.agents(_, let count, let besideMusic), .right):
+                if besideMusic { SoundBars() } else { number(count) }
+            case (.timer, .left): Image(systemName: "timer").foregroundStyle(.orange).accessibilityHidden(true)
+            case (.timer(let timer), .right):
                 TimelineView(.periodic(from: timer.end, by: 1)) { context in
                     Text(timer.remaining(at: context.date)).foregroundStyle(.orange)
                 }
-                .frame(width: wingWidth)
-            case .call(let since):
-                Image(systemName: "record.circle").foregroundStyle(.red).frame(width: wingWidth).accessibilityLabel("Transcribing a call")
-                Spacer(minLength: 0)
+            case (.call, .left): Image(systemName: "record.circle").foregroundStyle(.red).accessibilityLabel("Transcribing a call")
+            case (.call(let since), .right):
                 // Minutes only, so a long call isn't an hour of redrawing.
                 TimelineView(.periodic(from: since, by: 60)) { context in
                     Text("\(max(0, Int(context.date.timeIntervalSince(since) / 60)))m").foregroundStyle(.secondary)
                 }
-                .frame(width: wingWidth)
-            case nil:
-                EmptyView()
+            case (.media, .left): MediaArt(image: model.media.art, side: 20, radius: 5)
+            case (.media, .right): SoundBars().accessibilityElement().accessibilityLabel("Playing \(model.media.track?.title ?? "")")
+            case (nil, _): EmptyView()
             }
         }
         .monospacedDigit()
         .font(.callout.weight(.medium))
-        .accessibilityElement(children: .combine)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .environment(\.colorScheme, .dark)
+    }
+
+    private func number(_ count: Int) -> some View {
+        Text("\(count)").foregroundStyle(.secondary).accessibilityLabel("\(count) active agents")
+    }
+}
+
+/// Seconds for the first minute, then minutes: what's shown doesn't change more often.
+struct ElapsedSchedule: TimelineSchedule {
+    let since: Date
+
+    func entries(from start: Date, mode: TimelineScheduleMode) -> AnyIterator<Date> {
+        var next = start
+        return AnyIterator {
+            let now = next, gone = now.timeIntervalSince(since), step: Double = gone < 60 ? 1 : 60
+            next = since.addingTimeInterval((floor(gone / step) + 1) * step)
+            if next <= now { next = now.addingTimeInterval(step) }
+            return now
+        }
     }
 }
 
@@ -213,11 +208,16 @@ struct TimerRow: View {
 
     var body: some View {
         HStack(spacing: 10) {
-            Image(systemName: "timer").foregroundStyle(.orange).frame(width: 20).accessibilityHidden(true)
+            Image(systemName: timer.alarm == nil ? "timer" : "alarm").foregroundStyle(.orange).frame(width: 20).accessibilityHidden(true)
             Text(timer.label).font(.headline).lineLimit(1)
             Spacer()
-            TimelineView(.periodic(from: timer.end, by: 1)) { context in
-                Text(timer.remaining(at: context.date)).monospacedDigit().foregroundStyle(.secondary)
+            if let alarm = timer.alarm {
+                let time = Alarm.describe(timer.end)
+                Text(alarm.repeats.map { "\(time), \($0)" } ?? time).monospacedDigit().foregroundStyle(.secondary).lineLimit(1)
+            } else {
+                TimelineView(.periodic(from: timer.end, by: 1)) { context in
+                    Text(timer.remaining(at: context.date)).monospacedDigit().foregroundStyle(.secondary)
+                }
             }
             Button { cancel(timer) } label: { Image(systemName: "xmark.circle.fill") }
                 .buttonStyle(.plain)
@@ -240,7 +240,7 @@ struct SessionRow: View {
             }
             .lineLimit(1)
             Spacer(minLength: 8)
-            TimelineView(.periodic(from: .now, by: 1)) { context in
+            TimelineView(ElapsedSchedule(since: session.since)) { context in
                 Text(Format.elapsed(context.date.timeIntervalSince(session.since)))
                     .font(.subheadline.monospacedDigit())
                     .foregroundStyle(.secondary)

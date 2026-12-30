@@ -3,9 +3,13 @@
 A small macOS app that lives in the notch.
 
 - **Beside the notch:** what your Claude Code and Conductor sessions are doing, most urgent first.
-- **Talk:** press ⇧⌥Space and it's like a phone call: speak, hear the answer, keep going, or cut in. Say bye, or press the shortcut
-  again, to hang up. A silent call ends after a minute. Needs macOS 26.
-- **Ask:** type instead. It answers, sets timers, adds reminders and events, finds files, controls music and
+- **Talk:** press ⇧⌥Space, or the microphone, and speak. Your words appear as you say them, the answer replaces them as text, and it listens
+  for what's next. It stays that way until you press Escape, which shows the conversation as a chat; Escape again closes it. Music pauses
+  meanwhile. After a minute of silence it closes by itself. “Read answers aloud” in Settings speaks the answers too. Before macOS 26 it takes one question at a time.
+- **Music:** whatever plays in any app, browsers included, shows beside the notch at once. Open it for the cover, pause and next.
+- **Timers and alarms:** “five minutes for the pasta”, or “wake me up at 7”. They go to macOS's own Clock, without a window, once
+  you've added two shortcuts in Notch's settings. Until then, and for alarms that repeat or are more than a day away, Notch rings itself.
+- **Ask:** type instead. It answers, sets timers and alarms, adds reminders and events, finds files, controls music and
   volume, searches the web, and runs your shortcuts. Esc closes it.
 - **Use any app:** "open Slack and tell Sam I'm running late". It reads the app's buttons and fields as text and works them.
   It just does what you ask, and checks first only when something is critical: deleting, paying, or a message like a resignation.
@@ -59,7 +63,7 @@ the notes, and both are kept in `~/.notch/calls`. Tell people when you transcrib
 
 Conductor's local database is only read. Switching and new tasks go through its `conductor://` links.
 
-The panel opens and closes by bending its window, as the Dock does, through a private call. Without it, the panel moves in a simpler way.
+Notch itself uses about 25 to 45 MB. While you talk to it, Claude Code runs beside it with about 50 MB more, and quits a minute after you close.
 
 The glass is Apple's, with less blur than the system's setting. That uses private values; if macOS drops them, it's standard glass.
 

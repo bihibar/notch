@@ -72,12 +72,43 @@ final class MacActions {
             guard let seconds = input.integer("seconds"), (1...86_400).contains(seconds) else {
                 throw ToolError("Timers can run from one second to 24 hours.")
             }
+            if await ClockApp.added().contains(.timer) {
+                try await ClockApp.startTimer(seconds: seconds)
+                return "Timer started in Clock."
+            }
             model.addTimer(Countdown(label: input.string("label") ?? "Timer", end: Date().addingTimeInterval(Double(seconds))))
-            return "Timer started."
+            return "Timer started in Notch. For timers in macOS's Clock, add Notch's shortcuts in its settings."
 
         case "cancel_timers":
             let count = model.cancelTimers(label: input.string("label"))
-            return count == 0 ? "No matching timers." : "Cancelled \(count)."
+            return count == 0 ? "No matching timers in Notch. Ones in Clock are cancelled in the menu bar or in Clock." : "Cancelled \(count)."
+
+        case "set_alarm":
+            guard let alarm = Alarm(time: try input.require("time"), days: input.string("days")) else { throw ToolError("Give the time as HH:mm, and days such as weekdays.") }
+            var from = Date()
+            if let date = input.string("date") {
+                guard let day = try? Date(date, strategy: Date.ParseStrategy(format: "\(year: .defaultDigits)-\(month: .twoDigits)-\(day: .twoDigits)", timeZone: .current))
+                else { throw ToolError("Give the date as yyyy-MM-dd.") }
+                // From a second before, so midnight itself counts.
+                from = max(from, day.addingTimeInterval(-1))
+                guard let next = alarm.next(after: from), Calendar.current.isDate(next, inSameDayAs: day) || !alarm.days.isEmpty else { throw ToolError("That time has passed.") }
+            }
+            guard let end = alarm.next(after: from) else { throw ToolError("There's no such time.") }
+            // Clock knows the time and not the date.
+            if alarm.days.isEmpty, end.timeIntervalSinceNow <= 86_400, await ClockApp.added().contains(.alarm) {
+                try await ClockApp.addAlarm(hour: alarm.hour, minute: alarm.minute, label: input.string("label") ?? "Alarm")
+                return "Alarm set in Clock for \(Alarm.describe(end))."
+            }
+            model.addAlarm(Countdown(label: input.string("label") ?? "Alarm", end: end, alarm: alarm))
+            return "Alarm set for \(Alarm.describe(end))\(alarm.repeats.map { ", \($0)" } ?? "")."
+
+        case "cancel_alarms":
+            let time = try input.string("time").map { text in
+                guard let alarm = Alarm(time: text) else { throw ToolError("Give the time as HH:mm.") }
+                return alarm
+            }
+            let count = model.cancelAlarms(at: time)
+            return count == 0 ? "No matching alarms in Notch. Ones in Clock are turned off there." : "Cancelled \(count)."
 
         case "create_reminder":
             guard try await SystemPrompt.allowing({ try await events.requestFullAccessToReminders() }) else { throw ToolError(Self.noAccess("Reminders")) }
@@ -234,22 +265,36 @@ final class MacActions {
         await Command.run("/usr/bin/shortcuts", ["list"]).output.split(separator: "\n").map(String.init)
     }
 
+    /// Whatever plays, in any app.
     private func music(_ action: String) async throws -> String {
-        let commands = ["play": "play", "pause": "pause", "next": "next track", "previous": "previous track", "now_playing": ""]
-        guard let command = commands[action] else { throw ToolError("Unknown action.") }
-        let running = Set(NSWorkspace.shared.runningApplications.compactMap(\.bundleIdentifier))
-        let player: String
-        if running.contains("com.spotify.client") { player = "Spotify" }
-        else if running.contains("com.apple.Music") || action == "play" { player = "Music" }
-        else { throw ToolError("Neither Spotify nor Music is open.") }
-
-        // Built only from the fixed words above.
-        if !command.isEmpty {
-            let result = await SystemPrompt.allowing(after: 1) { await Command.run("/usr/bin/osascript", ["-e", "tell application \"\(player)\" to \(command)"]) }
-            guard result.ok else {
-                throw ToolError("\(player) didn't respond. Notch may need permission in System Settings > Privacy & Security > Automation.")
-            }
+        let commands: [String: MediaModel.Command] = ["play": .play, "pause": .pause, "next": .next, "previous": .previous]
+        guard commands[action] != nil || action == "now_playing" else { throw ToolError("Unknown action.") }
+        let media = model.media
+        if let command = commands[action], media.track != nil {
+            media.letGo()
+            // It plays now, so stop listening.
+            if action != "pause" { model.assistant.endSoon() }
+            guard media.send(command) else { throw ToolError("The player didn't respond.") }
             if action == "pause" { return "Paused." }
+            try? await Task.sleep(for: .seconds(0.5))
+        }
+        guard let track = media.track else {
+            if action == "play" { return try await startPlayer() }
+            throw ToolError("Nothing is playing.")
+        }
+        model.assistant.readOutsideText()
+        let app = track.app.map { Audio.name(ofApp: $0) } ?? "Playing"
+        return "\(app)\(track.isPlaying || media.isHeld ? "" : ", paused"): \(track.title)\(track.artist.map { " by \($0)" } ?? "")"
+    }
+
+    /// Nothing is loaded anywhere, so ask a music app to go on where it left off.
+    private func startPlayer() async throws -> String {
+        let isSpotify = NSWorkspace.shared.runningApplications.contains { $0.bundleIdentifier == "com.spotify.client" }
+        let player = isSpotify ? "Spotify" : "Music"
+        let result = await SystemPrompt.allowing(after: 1) { await Command.run("/usr/bin/osascript", ["-e", "tell application \"\(player)\" to play"]) }
+        model.assistant.endSoon()
+        guard result.ok else {
+            throw ToolError("\(player) didn't respond. Notch may need permission in System Settings > Privacy & Security > Automation.")
         }
         let track = await Command.run("/usr/bin/osascript",
                                       ["-e", "tell application \"\(player)\" to (name of current track) & \" by \" & (artist of current track)"])

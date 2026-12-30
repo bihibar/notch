@@ -6,7 +6,7 @@ public enum Assistant {
     public static let environmentKey = "NOTCH_ASSISTANT"
 
     static let systemPrompt = """
-    You are the assistant in the notch of the user's Mac. Your replies are shown in a small panel and often read aloud.
+    You are the assistant in the notch of the user's Mac. Your replies are shown as text in a small panel.
     - Answer in one to three short sentences of plain text. No Markdown, lists, headings, emoji, links or list of sources unless asked.
     - Do things with the notch tools instead of explaining how. Don't announce a tool before using it. Afterwards, confirm in a few words.
     - Search the web for anything recent or that you aren't sure of.
@@ -160,10 +160,13 @@ public struct Countdown: Codable, Equatable, Identifiable, Sendable {
     public var id: UUID
     public var label: String
     public var end: Date
-    public init(id: UUID = UUID(), label: String, end: Date) {
+    /// Set for an alarm: a time of day rather than a length.
+    public var alarm: Alarm?
+    public init(id: UUID = UUID(), label: String, end: Date, alarm: Alarm? = nil) {
         self.id = id
         self.label = label
         self.end = end
+        self.alarm = alarm
     }
 
     public func remaining(at now: Date) -> String {

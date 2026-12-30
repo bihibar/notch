@@ -4,11 +4,13 @@ import UniformTypeIdentifiers
 
 /// The conversation, with the field to write in below it.
 struct AskView: View {
-    @ObservedObject var assistant: AssistantModel
+    let assistant: AssistantModel
     @State private var height: CGFloat = 0
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        if assistant.isInCall { CallView(assistant: assistant, level: assistant.voiceLevel) } else { chat }
+        if assistant.isHearing { VoiceView(assistant: assistant) }
+        else { chat.animation(reduceMotion ? nil : .snappy(duration: 0.25), value: assistant.phase) }
     }
 
     private var chat: some View {
@@ -65,42 +67,38 @@ struct AskView: View {
 }
 
 /// Talking, without a transcript to read: who's speaking, the latest words, and a way to hang up.
-private struct CallView: View {
-    @ObservedObject var assistant: AssistantModel
-    @ObservedObject var level: VoiceLevel
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+/// What's being said, above the light from `VoiceGlow`, which the panel draws behind this.
+private struct VoiceView: View {
+    let assistant: AssistantModel
 
     private var status: String {
         if assistant.confirmation != nil { return "Yes or no?" }
         if assistant.isTalking { return "Talking" }
         if case .busy(let status) = assistant.phase { return status }
-        return assistant.phase == .listening ? "Listening" : "Connecting"
+        return assistant.phase == .listening ? "Listening" : "One moment"
+    }
+
+    /// On a call both sides, otherwise only what the user is saying.
+    private var words: String {
+        let words = assistant.isInCall ? assistant.caption : assistant.draft
+        return words.isEmpty ? "Go ahead, I'm listening." : words
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 14) {
-                Circle()
-                    .fill(.white.opacity(0.25 + (assistant.isTalking ? 0.45 : level.value * 0.6)))
-                    .frame(width: 26, height: 26)
-                    .scaleEffect(reduceMotion ? 1 : 1 + (assistant.isTalking ? 0.12 : level.value * 0.35))
-                    .frame(width: 44, height: 44)
-                    .glassSurface(Circle())
-                    .animation(.easeOut(duration: 0.12), value: level.value)
-                    .animation(.easeInOut(duration: 0.25), value: assistant.isTalking)
-                    .accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(status).font(.callout).foregroundStyle(.secondary)
-                    Text(assistant.caption.isEmpty ? "Go ahead, I'm listening." : assistant.caption)
-                        .font(.body.weight(.medium)).lineLimit(2, reservesSpace: true).truncationMode(.head)
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .accessibilityElement(children: .combine)
-                CircleButton("Hang up", symbol: "phone.down.fill", tint: .red) { assistant.close() }
-            }
+        VStack(spacing: 10) {
+            Text(status)
+                .font(.callout).foregroundStyle(.secondary).lineLimit(1)
+            LiveText(text: words, limit: assistant.isReply ? 9 : 3)
+                .font(.title3.weight(.medium))
+                .shadow(color: .black.opacity(0.35), radius: 6)
+                .padding(.vertical, 16)
             if let confirmation = assistant.confirmation { ConfirmationCard(confirmation: confirmation, answer: assistant.resolve) }
             else if let permission = assistant.permission { PermissionCard(permission: permission, open: assistant.openSettings) }
+            // Room for the light.
+            Color.clear.frame(height: 32)
         }
+        .accessibilityElement(children: .contain)
+        .accessibilityAction(.escape) { assistant.showChat() }
     }
 }
 
@@ -187,7 +185,7 @@ private struct PermissionCard: View {
 
 /// The field, with pictures, the screen and the microphone at hand.
 private struct Composer: View {
-    @ObservedObject var assistant: AssistantModel
+    let assistant: AssistantModel
     @FocusState private var isFocused: Bool
 
     private var isListening: Bool { assistant.phase == .listening }
@@ -214,7 +212,7 @@ private struct Composer: View {
             HStack(spacing: 6) {
                 CircleButton("Attach a picture", symbol: "plus", action: choose)
                 CircleButton("Attach a screenshot of the screen", symbol: "macwindow") { assistant.attachScreen() }
-                TextField(isListening ? "Listening" : assistant.messages.isEmpty ? "Ask or tell it what to do" : "Reply", text: Binding(
+                TextField(assistant.messages.isEmpty ? "Ask or tell it what to do" : "Reply", text: Binding(
                     get: { assistant.draft }, set: { if $0 != assistant.draft { assistant.typed($0) } }), axis: .vertical)
                     .lineLimit(1...4)
                     .textFieldStyle(.plain)
@@ -225,17 +223,22 @@ private struct Composer: View {
                 if canSend && !isBusy {
                     CircleButton("Send", symbol: "arrow.up", isProminent: true) { assistant.send() }
                 } else {
-                    CircleButton(isListening ? "Stop listening" : "Speak", symbol: isListening ? "waveform" : "mic.fill",
-                                 value: isListening ? 0.2 + assistant.level * 0.8 : 1, isProminent: isListening) {
-                        isListening ? assistant.typed(assistant.draft) : assistant.listen()
-                    }
-                    .disabled(isBusy)
+                    CircleButton("Speak", symbol: "mic.fill") { assistant.talk() }.disabled(isBusy)
                 }
             }
             .padding(5)
             .glassSurface(RoundedRectangle(cornerRadius: 20, style: .continuous))
         }
         .onAppear { isFocused = true }
+        .onChange(of: isFocused) {
+            // Focus selects everything, and the next letter would replace what was just said.
+            guard isFocused, !assistant.draft.isEmpty else { return }
+            DispatchQueue.main.async {
+                // Not `keyWindow`: that can be missing, since another app stays in front.
+                guard let editor = NSApp.windows.lazy.compactMap({ $0.firstResponder as? NSTextView }).first else { return }
+                editor.setSelectedRange(NSRange(location: (editor.string as NSString).length, length: 0))
+            }
+        }
         .onChange(of: assistant.phase) { if !isBusy { isFocused = true } }
     }
 
@@ -253,7 +256,7 @@ private struct Composer: View {
 
 /// Looks like the field and opens the conversation.
 struct AskButton: View {
-    @ObservedObject var assistant: AssistantModel
+    let assistant: AssistantModel
 
     var body: some View {
         HStack(spacing: 6) {
@@ -271,7 +274,7 @@ struct AskButton: View {
             .buttonStyle(.plain)
             CircleButton("Speak", symbol: "mic.fill") {
                 assistant.open()
-                assistant.listen()
+                assistant.talk()
             }
         }
         .padding(5)

@@ -28,7 +28,10 @@ public enum ChatFinder {
 
     public static func find(_ person: String, in spots: [Spot]) -> Result {
         // The lowest one: a page may have other fields above, and a chat's is at the bottom.
-        let field = spots.filter { $0.isField && isMessageField($0.text) && $0.number != nil }.max { $0.frame.midY < $1.frame.midY }
+        let fields = spots.filter { $0.isField && $0.number != nil }, bottom = spots.map(\.frame.maxY).max() ?? 0
+        let field = fields.filter { isMessageField($0.text) }.max { $0.frame.midY < $1.frame.midY }
+            // Some have no name. Then only one right at the bottom will do.
+            ?? fields.filter { $0.text.allSatisfy(\.isWhitespace) && $0.frame.maxY > bottom - 90 }.max { $0.frame.midY < $1.frame.midY }
         if let field, let number = field.number {
             // The name at the top of the column the field is in, not in the list beside it, and not in the messages.
             let column = spots.filter { !$0.isField && $0.frame.height > 8 && $0.frame.maxY < field.frame.minY && $0.frame.midX > field.frame.minX - 90 && $0.frame.midX < field.frame.maxX + 90 }
@@ -47,6 +50,17 @@ public enum ChatFinder {
         }
         if chats.count > 1 { return .several(chats.map { String($0.text.prefix(40)) }) }
         return chats.first.map { .listed(number: $0.number!, name: String($0.text.prefix(40))) } ?? .none
+    }
+
+    /// The button that sends what's in a field: one that says so, or else the last one in its row, which is often just an arrow.
+    public static func sendButton(in buttons: [(label: String, frame: CGRect)], beside field: CGRect) -> Int? {
+        let near = buttons.indices.filter {
+            let frame = buttons[$0].frame
+            return frame.midX > field.midX && frame.minX < field.maxX + 120 && frame.midY > field.minY - 12 && frame.midY < field.maxY + 44
+        }
+        func says(_ index: Int, _ words: String) -> Bool { buttons[index].label.range(of: "\\b(\(words))\\b", options: [.regularExpression, .caseInsensitive]) != nil }
+        if let named = near.first(where: { says($0, "send") && !says($0, "gift|money|payment|later|schedule") }) { return named }
+        return near.filter { buttons[$0].label.isEmpty && buttons[$0].frame.width < 80 && buttons[$0].frame.width > 14 }.max { buttons[$0].frame.midX < buttons[$1].frame.midX }
     }
 
     /// A chat's field, and never one that posts, comments or searches.

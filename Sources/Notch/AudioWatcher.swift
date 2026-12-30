@@ -13,7 +13,9 @@ final class AudioWatcher: @unchecked Sendable {
     /// Called on the main queue.
     private let onChange: @MainActor (CallDetector.Change) -> Void
 
-    init(onChange: @escaping @MainActor (CallDetector.Change) -> Void) { self.onChange = onChange }
+    init(onChange: @escaping @MainActor (CallDetector.Change) -> Void) {
+        self.onChange = onChange
+    }
 
     func start() {
         queue.async { [self] in

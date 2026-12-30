@@ -291,9 +291,13 @@ private final class DictationSession: @unchecked Sendable {
         if let quickText, quickText.allSatisfy(\.isWhitespace) { return nil }
         // A word or two are there at once this way, and the other one has only just started.
         if length < 1.5, let quickText { return DictatedText.clean(quickText) }
-        guard #available(macOS 26.0, *), CallReader.languages.contains(language),
-              let text = await better?.text(of: file, terms: words, language: language, timeout: 4 + length / 10), !text.isEmpty else { return quickText.map(DictatedText.clean) }
-        return DictatedText.clean(text)
+        // In small steps: Xcode 26 can't make sense of this as one condition.
+        var best = quickText ?? ""
+        if #available(macOS 26.0, *), CallReader.languages.contains(language), let better {
+            let text = await better.text(of: file, terms: words, language: language, timeout: 4 + length / 10) ?? ""
+            if !text.isEmpty { best = text }
+        }
+        return best.isEmpty ? nil : DictatedText.clean(best)
     }
 
     func cancel() {

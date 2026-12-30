@@ -11,6 +11,9 @@ final class MacActions {
     /// Only what find_files returned can be opened.
     private var foundFiles: Set<String> = []
 
+    /// The app the conversation is about.
+    private var subject: String?
+
     init(model: AppModel) {
         self.model = model
         apps.approve = { [unowned self] in try await confirm($0, $1) }
@@ -37,13 +40,17 @@ final class MacActions {
     }
 
     private func text(_ tool: String, _ input: ToolInput) async throws -> String {
+        if let app = input.string("app"), !app.isEmpty { subject = app }
         switch tool {
         case "open_app":
             let name = try input.require("name")
             // A name only, so this can't be pointed at an arbitrary file.
             guard !name.contains("/") else { throw ToolError("Use the app's name, not a path.") }
             guard await Command.run("/usr/bin/open", ["-a", name]).ok else { throw ToolError("There's no app called \(name).") }
+            subject = name
             return "Opened \(name)."
+
+        case "close_app": return try await closeApp(input.string("name"))
 
         case "open_url":
             guard let url = URL(string: try input.require("url")), let host = url.host(),
@@ -261,6 +268,31 @@ final class MacActions {
 
     private func confirm(_ question: String, _ button: String) async throws {
         guard await model.assistant.confirm(question, button: button) else { throw ToolError(ToolError.declined) }
+    }
+
+    /// Asks it to quit, as the menu would. An app with unsaved work asks the user, and then stays.
+    private func closeApp(_ name: String?) async throws -> String {
+        let running = NSWorkspace.shared.runningApplications.filter { $0.activationPolicy == .regular && $0.processIdentifier != getpid() }
+        func named(_ name: String) -> NSRunningApplication? {
+            running.first { $0.localizedName?.caseInsensitiveCompare(name) == .orderedSame } ?? running.first { $0.localizedName?.range(of: name, options: [.caseInsensitive, .anchored]) != nil }
+        }
+        let app: NSRunningApplication
+        if let name, !name.isEmpty {
+            guard let found = named(name) else { throw ToolError("\(name) isn't open.") }
+            app = found
+        } else {
+            guard let found = subject.flatMap(named) ?? AppControl.windowOrder().first else { throw ToolError("No app is open.") }
+            app = found
+        }
+        let title = app.localizedName ?? "The app"
+        guard app.bundleIdentifier != "com.apple.finder" else { throw ToolError("Finder can't be closed.") }
+        // Its agents would stop halfway.
+        let busy = model.allSessions.filter { $0.state == .working && $0.place?.path == app.bundleURL?.path && app.bundleURL != nil }.count
+        if busy > 0 { try await confirm("Close \(title)? \(busy == 1 ? "An agent is" : "\(busy) agents are") still working in it.", "Close") }
+        app.terminate()
+        for _ in 0..<20 where !app.isTerminated { try? await Task.sleep(for: .milliseconds(100)) }
+        subject = nil
+        return app.isTerminated ? "Closed \(title)." : "\(title) is still open. It may be asking you something."
     }
 
     private func shortcuts() async -> [String] {

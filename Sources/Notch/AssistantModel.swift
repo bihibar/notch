@@ -36,6 +36,8 @@ final class AssistantModel {
     private(set) var permission: Permission?
     /// Text by other people, such as web results or a call, has entered this conversation.
     @ObservationIgnored private(set) var hasOutsideText = false
+    /// Before it closes with the front page to go back to.
+    @ObservationIgnored var onBack: () -> Void = {}
     @ObservationIgnored var collapse: () -> Void = {}
     @ObservationIgnored var onOpen: (_ isOpen: Bool) -> Void = { _ in }
     @ObservationIgnored var onCall: (_ isInCall: Bool) -> Void = { _ in }
@@ -135,6 +137,13 @@ final class AssistantModel {
         if permission?.isGranted == true { permission = nil }
         // Start it now, so it's ready by the time the question is.
         Task { try? await prepare() }
+    }
+
+    /// To the front page, wherever the pointer is.
+    func goBack() {
+        guard isOpen else { return }
+        onBack()
+        close()
     }
 
     func close() {
@@ -294,7 +303,7 @@ final class AssistantModel {
             if let answer = LiveTalk.answer(text) { speaker.stop(); isTalking = false; resolve(answer) }
             return
         }
-        if LiveTalk.isGoodbye(text) { close(); return }
+        if LiveTalk.isGoodbye(text) { goBack(); return }
         if LiveTalk.isStop(text) {
             turn += 1
             queued = ""
@@ -397,7 +406,7 @@ final class AssistantModel {
             if !unsent.isEmpty { draft = unsent }
         } else { typed(unsent) }
         // Nothing to show.
-        if messages.isEmpty, draft.isEmpty, attachments.isEmpty, problem == nil { close() }
+        if messages.isEmpty, draft.isEmpty, attachments.isEmpty, problem == nil { goBack() }
     }
 
     /// Typing takes over from talking.

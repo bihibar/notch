@@ -121,8 +121,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         assistant.onOpen = { [weak self] isOpen in
             guard let self else { return }
+            if isOpen { cameFromPanel = model.isExpanded }
             // Collapse in the same update that closes the assistant, or the details would flash in between.
-            if !isOpen { trackPointer(isPinned: !model.ringing.isEmpty) }
+            if !isOpen { trackPointer(isPinned: !model.ringing.isEmpty || model.lingers) }
             // The rest once everything about it has changed.
             DispatchQueue.main.async {
                 // On a call, typing stays with the app in use.
@@ -142,6 +143,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
         }
         SystemPrompt.panel = panel
+        assistant.onBack = { [weak self] in self?.model.linger() }
         assistant.collapse = { [weak self] in self?.collapse() }
         model.releaseKeyboard = { [weak self] in self?.releaseKeyboard() }
         model.onPinned = { [weak self] in self?.trackPointer() }
@@ -179,10 +181,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     return nil
                 }
                 guard event.keyCode == 53 else { return event } // Esc
-                if assistant.isHearing { assistant.showChat() } else { assistant.close() }
+                if assistant.isHearing { assistant.showChat() } else if self?.cameFromPanel == true { assistant.goBack() } else { assistant.close() }
                 return nil
             },
             NSEvent.addGlobalMonitorForEvents(matching: .leftMouseDown) { [weak self] _ in
+                self?.model.stopLingering()
                 // While it works in other apps, clicking there isn't a reason to stop.
                 if case .busy = assistant.phase { return }
                 // Nor is it one when nothing is open, or when it's the start of a screenshot.
@@ -259,6 +262,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// Closes even with the pointer still over the panel.
     private func collapse() {
+        model.stopLingering()
         setOpen(false, at: 0)
         stopFollowing()
         panel.ignoresMouseEvents = true
@@ -316,6 +320,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// Where the pointer was when the panel shrank away from it, until it moves.
     private var leftBehind: NSPoint?
+    /// The assistant was opened from the front page, so that's where Escape leads.
+    private var cameFromPanel = false
 
     /// What the panel covers, or what's left of it while it closes. Reaches past the top edge, where the pointer rests when pushed against it.
     private var panelArea: NSRect {

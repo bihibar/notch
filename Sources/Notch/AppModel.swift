@@ -246,8 +246,28 @@ final class AppModel {
         reply = ""
     }
 
+    /// Back from the assistant, the front page stays for a moment even if the pointer is elsewhere. That page is taller, so the pointer often is.
+    private(set) var lingers = false
+    @ObservationIgnored private var lingering = 0
+
+    func linger() {
+        lingers = true
+        lingering += 1
+        let current = lingering
+        if page != .call { page = .home }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
+            if let self, current == lingering { stopLingering() }
+        }
+    }
+
+    func stopLingering() {
+        guard lingers else { return }
+        lingers = false
+        DispatchQueue.main.async { [self] in onPinned() }
+    }
+
     /// Something needs to stay on screen even when the pointer is elsewhere.
-    var isPinned: Bool { assistant.isOpen || chat?.state == .sending || page == .chat && !reply.isEmpty || !ringing.isEmpty }
+    var isPinned: Bool { lingers || assistant.isOpen || chat?.state == .sending || page == .chat && !reply.isEmpty || !ringing.isEmpty }
 
     /// The notch plus room for status on both sides when there is any.
     var collapsedSize: CGSize {

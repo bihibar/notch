@@ -22,6 +22,9 @@ public struct AssistantTool: Sendable {
         .init(name: "open_app", summary: "Open or switch to an app by name.", status: "Opening the app", parameters: [
             .init(name: "name", type: "string", summary: "App name, such as Safari"),
         ]),
+        .init(name: "close_app", summary: "Quit an app. It asks the user itself about anything unsaved.", status: "Closing the app", parameters: [
+            .init(name: "name", type: "string", summary: "App name. Leave out for the one that was last talked about, or else the one in front.", isRequired: false),
+        ]),
         .init(name: "open_url", summary: "Open a web page in the default browser, including search pages on specific sites.",
               status: "Opening the page", parameters: [
             .init(name: "url", type: "string", summary: "A full http or https address"),

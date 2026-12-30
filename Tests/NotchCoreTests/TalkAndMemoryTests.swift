@@ -26,6 +26,12 @@ final class TalkAndMemoryTests: XCTestCase {
         XCTAssertNil(LiveTalk.answer("Say yes or no"))
         XCTAssertTrue(LiveTalk.isGoodbye("Okay, bye!"))
         XCTAssertFalse(LiveTalk.isGoodbye("tell Rowan bye"))
+        for done in ["Close.", "Okay, now you can close.", "you can close now", "Close it, thanks", "Okay I'm done", "go back"] { XCTAssertTrue(LiveTalk.isGoodbye(done), done) }
+        for more in ["close the app", "close Slack", "close the window", "can you", "okay", "how close is it"] { XCTAssertFalse(LiveTalk.isGoodbye(more), more) }
+        XCTAssertEqual(QuickCommand.parse("okay now you can close the app"), .init("close_app"))
+        XCTAssertEqual(QuickCommand.parse("Can you close the app?"), .init("close_app"))
+        XCTAssertEqual(QuickCommand.parse("close Slack please"), .init("close_app", ["name": "Slack"]))
+        for other in ["close the tab", "close this window", "close it", "quit my job"] { XCTAssertNil(QuickCommand.parse(other), other) }
         XCTAssertFalse(LiveTalk.isStop("stop the music"))
     }
 

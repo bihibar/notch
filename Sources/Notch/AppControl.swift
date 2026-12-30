@@ -396,7 +396,7 @@ final class AppControl {
     }
 
     /// Apps with a window on screen, front to back.
-    private static func windowOrder() -> [NSRunningApplication] {
+    static func windowOrder() -> [NSRunningApplication] {
         let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
         var seen: Set<pid_t> = [getpid()], apps: [NSRunningApplication] = []
         for window in list where window[kCGWindowLayer as String] as? Int == 0 {

@@ -10,12 +10,12 @@ struct AskView: View {
 
     var body: some View {
         if assistant.isHearing { VoiceView(assistant: assistant) }
-        else { chat.animation(reduceMotion ? nil : .snappy(duration: 0.25), value: assistant.phase) }
+        else { chat.animation(reduceMotion ? nil : .smooth(duration: 0.25), value: assistant.phase) }
     }
 
     private var chat: some View {
         VStack(alignment: .leading, spacing: 12) {
-            PageHeader(title: "Ask", back: assistant.close) {
+            PageHeader(title: "Ask", back: assistant.goBack) {
                 if !assistant.messages.isEmpty { CircleButton("Start over", symbol: "square.and.pencil") { assistant.startOver() } }
             }
             if !assistant.messages.isEmpty || isBusy { conversation }

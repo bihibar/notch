@@ -19,7 +19,7 @@ public struct QuickCommand: Equatable, Sendable {
         guard !request.contains("\n") else { return nil }
         var text = request.trimmingCharacters(in: .whitespaces)
         // Politeness only. Any other word in front, such as "don't", leaves the request unmatched.
-        while let polite = text.range(of: #"^(okay|ok|hey|please|pls|can (yo)?u|could (yo)?u|now)[, ]+"#, options: [.regularExpression, .caseInsensitive]) {
+        while let polite = text.range(of: #"^(okay|ok|hey|please|pls|can (yo)?u|could (yo)?u|you can(?= (now )?(close|quit)\b)|now)[, ]+"#, options: [.regularExpression, .caseInsensitive]) {
             text.removeSubrange(polite)
         }
         if let message = message(text, isDictated: isDictated) { return message }
@@ -29,6 +29,13 @@ public struct QuickCommand: Equatable, Sendable {
             let words = Set(found[0].lowercased().split(separator: " ").map(String.init))
             let vague: Set = ["it", "this", "that", "them", "a", "an", "my", "and", "file", "folder", "website", "page", "last", "latest", "in", "on", "new"]
             return words.isDisjoint(with: vague) && !found[0].contains(".") ? QuickCommand("open_app", ["name": found[0]]) : nil
+        }
+        // "The app" is the one it's about: the last one worked in, or the one in front.
+        if match(#"^((?:close|quit|exit) (?:the|this|that) app(?:lication)?)$"#, text) != nil { return QuickCommand("close_app") }
+        if let found = match(#"^(?:close|quit) (?:the )?([\w.+-]+(?: [\w.+-]+){0,2}?)(?: app)?$"#, text) {
+            let words = Set(found[0].lowercased().split(separator: " ").map(String.init))
+            let other: Set = ["it", "this", "that", "them", "a", "an", "my", "and", "all", "tab", "tabs", "window", "windows", "file", "page", "door", "chat", "conversation", "voice", "notch", "everything", "in", "on", "job"]
+            return words.isDisjoint(with: other) ? QuickCommand("close_app", ["name": found[0]]) : nil
         }
         if let found = match(#"^(?:(?:set|start|keep|make|put|give me) )?(?:a |an |the |my )?(?:(?:timer|alarm|wake me(?: up)?) (?:for after |for |in |after |of )?)?(\d{1,3})[ -]?(second|sec|minute|min|hour|hr)s?(?: (?:timer|alarm))?(?: from now)?$"#, digits(text)),
            text.range(of: #"\b(timer|alarm|wake me)\b"#, options: [.regularExpression, .caseInsensitive]) != nil, let count = Int(found[0]), count > 0 {

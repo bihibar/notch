@@ -41,8 +41,16 @@ public enum LiveTalk {
         ["stop", "stop it", "stop that", "cancel", "cancel that", "never mind", "nevermind", "wait stop", "no stop", "hold on", "shut up", "be quiet", "quiet"].contains(phrase(text))
     }
 
+    /// The user is done talking to it. "Close" alone means this conversation; an app has to be named, or at least called one.
     public static func isGoodbye(_ text: String) -> Bool {
-        ["bye", "goodbye", "bye bye", "okay bye", "ok bye", "thanks bye", "thank you bye", "that's all", "that's all thanks", "that's it thanks", "hang up", "end call", "end the call"].contains(phrase(text))
+        var rest = words(text)
+        let before: Set = ["okay", "ok", "alright", "now", "yeah", "yes", "so", "and", "please", "cool", "great", "perfect", "thanks", "you", "can", "could", "just", "ahead", "um", "uh", "notch"]
+        let after: Set = ["now", "please", "thanks", "okay", "ok", "then"]
+        while let first = rest.first, rest.count > 1, before.contains(first) { rest.removeFirst() }
+        while let last = rest.last, rest.count > 1, after.contains(last) { rest.removeLast() }
+        if ["close", "close it", "close this", "close that", "close notch", "close yourself", "close the voice", "close voice mode", "close the conversation", "close the chat",
+            "close the dictation", "stop listening", "go back", "i'm done", "we're done", "that's it", "exit", "dismiss"].contains(rest.joined(separator: " ")) { return true }
+        return ["bye", "goodbye", "bye bye", "okay bye", "ok bye", "thanks bye", "thank you bye", "that's all", "that's all thanks", "that's it thanks", "hang up", "end call", "end the call"].contains(phrase(text))
     }
 
     /// A clear yes or no to a question, and only when that's all that was said.

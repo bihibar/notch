@@ -170,19 +170,18 @@ final class PanelShell: NSView {
         }
     }
 
-    /// The panel's content became taller or shorter.
-    /// The new page fades in, and the last one is gone at once: two overlapping pages can't be read.
+    /// One page turns into the other while the panel changes its size. Gone at once, the last one would leave the panel empty for a blink.
     func pageChanged() {
         if isOpen, shade.colors as? [CGColor] != colors(isSolid: false) { shade(isSolid: false, over: 0.2) }
         guard isOpen, !isStill, let layer = content.layer else { return }
-        let fade = CABasicAnimation(keyPath: "opacity")
-        fade.fromValue = 0
-        fade.toValue = 1
-        fade.duration = 0.2
+        let fade = CATransition()
+        fade.type = .fade
+        fade.duration = 0.13
         fade.timingFunction = CAMediaTimingFunction(name: .easeOut)
         layer.add(fade, forKey: "page")
     }
 
+    /// The panel's content became taller or shorter.
     func resize(to size: CGSize) {
         guard size != contentSize, size.width > 0, size.height > 0 else { return }
         let before = contentSize

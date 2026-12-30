@@ -1,4 +1,6 @@
+#if canImport(CoreGraphics)
 import CoreGraphics
+#endif
 import Foundation
 
 /// Finds a person's chat in whatever window is open, from what's on screen and where. Works for web pages and apps alike.

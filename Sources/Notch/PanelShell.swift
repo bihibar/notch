@@ -353,8 +353,9 @@ final class PanelShell: NSView {
     /// Black like the notch as it leaves and arrives there. Clear enough otherwise for the glass to bend what's behind it, but darker
     /// while listening, where light only shows against the dark.
     private func colors(isSolid: Bool) -> [CGColor] {
-        let (middle, end) = isSolid ? (1, 1) : isHearing ? (0.92, 0.8) : model.isReading ? (0.86, 0.72) : (0.8, 0.62)
-        return [1, 1, middle, end].map { CGColor(gray: 0, alpha: $0) }
+        let (middle, end): (CGFloat, CGFloat) = isSolid ? (1, 1) : isHearing ? (0.92, 0.8) : model.isReading ? (0.86, 0.72) : (0.8, 0.62)
+        let alphas: [CGFloat] = [1, 1, middle, end]
+        return alphas.map { CGColor(gray: 0, alpha: $0) }
     }
 
     private func shade(isSolid: Bool, over duration: Double) {

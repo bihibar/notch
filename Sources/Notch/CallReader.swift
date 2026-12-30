@@ -95,7 +95,7 @@ enum CallReader {
     /// Apple's model on this Mac. It runs in a system process.
     @Sendable private static func small(_ instructions: String, _ text: String) async -> String? {
         let session = LanguageModelSession(model: SystemLanguageModel(guardrails: .permissiveContentTransformations), instructions: instructions)
-        return try? await session.respond(to: text, options: GenerationOptions(samplingMode: .greedy)).content
+        return try? await session.respond(to: text, options: GenerationOptions(sampling: .greedy)).content
     }
 }
 

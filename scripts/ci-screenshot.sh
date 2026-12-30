@@ -79,8 +79,8 @@ screencapture -x build/shots/after.png
 osascript -e 'tell application "System Events" to keystroke "s" using command down'
 sleep 1
 cat build/typing.txt
-grep -q "back" build/typing.txt
-! grep -q "follow-up" build/typing.txt
+grep -qi "back" build/typing.txt
+if grep -qi "follow-up" build/typing.txt; then exit 1; fi
 
 pgrep -x Notch
 grep -q "Timer started" ~/.notch/fake-claude.log

@@ -1,0 +1,39 @@
+#!/bin/bash
+# Builds build/Notch.app. With --install, also copies it to ~/Applications and opens it.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+swift build -c release --product Notch
+app=build/Notch.app
+rm -rf "$app"
+mkdir -p "$app/Contents/MacOS"
+cp "$(swift build -c release --show-bin-path)/Notch" "$app/Contents/MacOS/Notch"
+cat > "$app/Contents/Info.plist" <<'PLIST'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleIdentifier</key><string>com.bihibar.notch</string>
+    <key>CFBundleName</key><string>Notch</string>
+    <key>CFBundleExecutable</key><string>Notch</string>
+    <key>CFBundlePackageType</key><string>APPL</string>
+    <key>CFBundleShortVersionString</key><string>0.1</string>
+    <key>CFBundleVersion</key><string>1</string>
+    <key>LSMinimumSystemVersion</key><string>14.0</string>
+    <key>LSUIElement</key><true/>
+    <key>NSHighResolutionCapable</key><true/>
+</dict>
+</plist>
+PLIST
+codesign --force --sign - "$app"
+
+if [ "${1:-}" = "--install" ]; then
+    pkill -x Notch || true
+    mkdir -p ~/Applications
+    rm -rf ~/Applications/Notch.app
+    cp -R "$app" ~/Applications/
+    open ~/Applications/Notch.app
+    echo "Installed. Hover over the notch."
+else
+    echo "Built $app"
+fi

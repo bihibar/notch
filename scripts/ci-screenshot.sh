@@ -1,0 +1,27 @@
+#!/bin/bash
+# Runs the built app with a few sample sessions and photographs it closed and open.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+bin=$PWD/build/Notch.app/Contents/MacOS/Notch
+mkdir -p build/shots
+
+send() { echo "$1" | "$bin" hook; }
+send '{"session_id":"a","cwd":"/x/notch","hook_event_name":"UserPromptSubmit"}'
+send '{"session_id":"a","cwd":"/x/notch","hook_event_name":"PreToolUse","tool_name":"Edit","tool_input":{"file_path":"/x/NotchView.swift"}}'
+send '{"session_id":"b","cwd":"/x/website","hook_event_name":"PermissionRequest","tool_name":"Bash"}'
+send '{"session_id":"c","cwd":"/x/api","hook_event_name":"Stop"}'
+ls ~/.notch/sessions
+[ "$(ls ~/.notch/sessions/*.json | wc -l)" -eq 3 ]
+
+open build/Notch.app
+sleep 5
+screencapture -x build/shots/closed.png
+swift - <<'SWIFT'
+import AppKit
+let width = CGDisplayBounds(CGMainDisplayID()).width
+CGWarpMouseCursorPosition(CGPoint(x: width / 2, y: 5))
+SWIFT
+sleep 6
+screencapture -x build/shots/open.png
+pgrep -x Notch
+[ "$(ls ~/.notch/sessions/*.json | wc -l)" -eq 3 ]

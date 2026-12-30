@@ -82,7 +82,7 @@ final class Listener {
 
         let feed: (AVAudioPCMBuffer) -> Void
         if #available(macOS 26.0, *), let locale {
-            let stream = SpeechStream(locale: locale, isLive: true, words: words)
+            let stream = SpeechStream(locale: locale, words: words)
             endStream = { stream.cancel() }
             feed = { stream.add($0) }
             Task { @MainActor [weak self] in

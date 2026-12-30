@@ -1,0 +1,121 @@
+import AppKit
+import FoundationModels
+import NotchCore
+
+/// The program that turns recordings into words and voices, and its models. It only runs after a call.
+enum CallHelper {
+    static let models = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/Notch/models", isDirectory: true)
+    /// Written once everything has been downloaded.
+    private static let mark = models.appendingPathComponent("ready")
+    static let size = "231 MB"
+
+    static var isReady: Bool { FileManager.default.fileExists(atPath: mark.path) && program != nil }
+    static var program: String? {
+        let path = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/NotchCalls").path
+        return FileManager.default.isExecutableFile(atPath: path) ? path : nil
+    }
+
+    static func prepare() async -> Bool {
+        guard let program else { return false }
+        try? FileManager.default.createDirectory(at: models, withIntermediateDirectories: true)
+        guard await Command.run(program, ["prepare", models.path], timeout: 3600, input: Data()).ok else { return false }
+        return FileManager.default.createFile(atPath: mark.path, contents: nil)
+    }
+
+    private struct Request: Encodable { var words: [String]; var language: String? }
+
+    static func words(in recordings: [URL], terms: [String], language: String?, timeout: Double) async -> [[CallHearing.Word]]? {
+        guard let input = try? JSONEncoder().encode(Request(words: terms, language: language)) else { return nil }
+        let words: [[CallHearing.Word]]? = await run("words", recordings, input: input, timeout: timeout)
+        return words?.count == recordings.count ? words : nil
+    }
+
+    static func voices(in recording: URL, timeout: Double) async -> [CallHearing.Turn]? { await run("voices", [recording], input: Data(), timeout: timeout) }
+
+    private static func run<Reply: Decodable>(_ request: String, _ recordings: [URL], input: Data, timeout: Double) async -> Reply? {
+        guard isReady, let program else { return nil }
+        let result = await Command.run(program, [request, models.path] + recordings.map(\.path), timeout: timeout, input: input)
+        return result.ok ? try? JSONDecoder().decode(Reply.self, from: Data(result.output.utf8)) : nil
+    }
+}
+
+/// From two recordings to a transcript with names.
+@available(macOS 26.0, *)
+enum CallReader {
+    /// Parakeet's languages.
+    private static let languages: Set = ["bg", "cs", "da", "de", "el", "en", "es", "et", "fi", "fr", "hr", "hu", "it", "lt", "lv", "mt", "nl", "pl", "pt", "ro", "ru", "sk", "sl", "sv", "uk"]
+
+    /// Apple's recognizer, seconds after the call: the user's words, then the others'.
+    static func quickWords(mine: URL, theirs: URL, locale: Locale) async -> [[CallHearing.Word]] {
+        async let own = try? SpeechStream.words(in: mine, locale: locale)
+        async let others = try? SpeechStream.words(in: theirs, locale: locale)
+        return [await own ?? [], await others ?? []]
+    }
+
+    static func lines(mine: URL, theirs: URL, quick: [[CallHearing.Word]], start: Date, length: Double, names: SpeakerNames, terms: [String], locale: Locale) async -> [CallTranscript.Line] {
+        let language = locale.language.languageCode?.identifier ?? "en", timeout = 300 + length
+        let info = ProcessInfo.processInfo
+        // Apple's own recognizer makes about twice the mistakes for a fraction of the work, so it's there for when the Mac has none to spare.
+        let isStrained = info.isLowPowerModeEnabled || info.thermalState.rawValue >= ProcessInfo.ThermalState.serious.rawValue
+        var words = quick
+        if !isStrained, languages.contains(language),
+           let better = await CallHelper.words(in: [mine, theirs], terms: terms, language: language, timeout: timeout) { words = better }
+        let turns = words[1].isEmpty ? [] : await CallHelper.voices(in: theirs, timeout: timeout) ?? []
+        return CallHearing(mine: words[0], theirs: words[1], turns: names.corrected(turns)).lines(start: start, names: names.names(for: turns))
+    }
+
+    /// The words in the transcript that are in the dictionary, so a name isn't suspected in them.
+    @MainActor
+    static func ordinary(_ lines: [CallTranscript.Line], language: String) -> Set<String> {
+        let checker = NSSpellChecker.shared
+        return Set(lines.flatMap { $0.text.lowercased().split { !$0.isLetter && $0 != "'" && $0 != "’" }.map(String.init) }).filter {
+            checker.checkSpelling(of: $0, startingAt: 0, language: language, wrap: false, inSpellDocumentWithTag: 0, wordCount: nil).location == NSNotFound
+        }
+    }
+
+    /// Claude writes them, unless the transcript has to stay on this Mac or Claude can't be reached.
+    static func notes(_ lines: [CallTranscript.Line], staysHere: Bool, directory: URL) async -> String? {
+        if !staysHere {
+            let claude = CallNotes(isSmall: false) { await ClaudeProcess.ask($0, about: $1, directory: directory) }
+            if let notes = await claude.write(from: lines) { return notes }
+        }
+        guard SystemLanguageModel.default.isAvailable else { return nil }
+        return await CallNotes(isSmall: true, ask: small).write(from: lines).map { $0 + "\n\n*Written on this Mac by a small model. Check it against the transcript.*" }
+    }
+
+    static func corrected(_ lines: [CallTranscript.Line], terms: [String], ordinary: Set<String>, staysHere: Bool, directory: URL) async -> [CallTranscript.Line] {
+        let ask: CallNotes.Ask = { instructions, text in
+            if !staysHere, let reply = await ClaudeProcess.ask(instructions, about: text, directory: directory) { return reply }
+            return SystemLanguageModel.default.isAvailable ? await small(instructions, text) : nil
+        }
+        return await CallNotes(isSmall: false, ask: ask).corrected(lines, terms: terms, ordinary: ordinary)
+    }
+
+    /// Apple's model on this Mac. It runs in a system process.
+    @Sendable private static func small(_ instructions: String, _ text: String) async -> String? {
+        let session = LanguageModelSession(model: SystemLanguageModel(guardrails: .permissiveContentTransformations), instructions: instructions)
+        return try? await session.respond(to: text, options: GenerationOptions(samplingMode: .greedy)).content
+    }
+}
+
+/// Names and terms the user's projects are full of, which speech recognition doesn't know.
+enum ProjectWords {
+    /// The packages the projects use, those in the most projects first.
+    static func packages(in folders: [String]) -> [String] {
+        var counts: [String: Int] = [:]
+        for folder in folders.prefix(12) {
+            guard let data = FileManager.default.contents(atPath: folder + "/package.json"), data.count < 1_000_000,
+                  let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { continue }
+            var names: Set<String> = []
+            for key in ["dependencies", "devDependencies"] {
+                for name in (json[key] as? [String: Any] ?? [:]).keys {
+                    // "@supabase/supabase-js" is about Supabase.
+                    let owner = name.hasPrefix("@") ? String(name.dropFirst().prefix { $0 != "/" }) : name
+                    if owner.count >= 4, owner != "types", !owner.contains("-") { names.insert(owner) }
+                }
+            }
+            for name in names { counts[name, default: 0] += 1 }
+        }
+        return counts.sorted { ($0.value, $1.key) > ($1.value, $0.key) }.prefix(60).map { $0.key.prefix(1).uppercased() + $0.key.dropFirst() }
+    }
+}

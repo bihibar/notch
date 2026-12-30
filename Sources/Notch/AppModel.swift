@@ -35,7 +35,7 @@ final class AppModel {
     /// Gives typing back to the app in use.
     @ObservationIgnored var releaseKeyboard: () -> Void = {}
 
-    enum Page { case home, conductor, settings, chat }
+    enum Page { case home, conductor, settings, chat, call, calls }
 
     /// Size of the physical notch (or of the stand-in on displays without one).
     var notchSize = CGSize(width: 180, height: 32)
@@ -58,10 +58,14 @@ final class AppModel {
     @ObservationIgnored private lazy var actions = MacActions(model: self)
     @ObservationIgnored private(set) lazy var memory = Memory(directory: store.directory.deletingLastPathComponent())
 
-    /// What sits beside the notch. An agent that needs the user comes first, then a call being transcribed, then a running timer.
+    /// What sits beside the notch. A call being transcribed comes first, then an agent that needs the user, then any other call, then a
+    /// running timer.
     /// Something playing shares the place of the agents.
     enum BarItem: Equatable {
-        case call(since: Date)
+        /// `since` is nil until it's being transcribed.
+        case call(since: Date?)
+        /// Its notes are being written.
+        case callNotes
         case agents(AgentState, count: Int, besideMusic: Bool)
         case timer(Countdown)
         case media
@@ -75,7 +79,10 @@ final class AppModel {
     /// Kept, and changed only when it's really different: the notch is on screen all day, and agents report something every second.
     private func updateBar() {
         let active = activeSessions, new: BarItem?
-        if active.first?.state != .needsYou, case .transcribing(_, let since) = calls.phase { new = .call(since: since) }
+        // A call comes first even when an agent needs the user: the microphone is on, and that should never be hidden.
+        if case .transcribing(_, let since) = calls.phase { new = .call(since: since) }
+        else if active.first?.state != .needsYou, case .detected = calls.phase { new = .call(since: nil) }
+        else if active.first?.state != .needsYou, case .writing = calls.phase { new = .callNotes }
         else if let first = active.first, first.state == .needsYou || countdowns.isEmpty { new = .agents(first.state, count: active.count, besideMusic: media.isPlaying) }
         else { new = countdowns.first.map(BarItem.timer) ?? (media.isPlaying ? .media : nil) }
         let width: CGFloat
@@ -85,6 +92,7 @@ final class AppModel {
         case .agents(_, _, let besideMusic): width = besideMusic ? 46 : 36
         case .media: width = 36
         case .call: width = 48
+        case .callNotes: width = 36
         case .timer(let timer): width = timer.end.timeIntervalSinceNow >= 3600 ? 72 : 56
         }
         guard new != bar || width != wingWidth else { return }
@@ -92,6 +100,11 @@ final class AppModel {
         wingWidth = width
         onBar()
     }
+
+    /// Pages for reading get more room and a darker background.
+    var isWide: Bool { (page == .call || page == .calls) && !assistant.isOpen }
+    /// The past call that's being read.
+    var note: CallsModel.Note?
 
     /// The computer's numbers are on the front page only.
     var showsUsage: Bool { page == .home && !assistant.isOpen }
@@ -220,10 +233,11 @@ final class AppModel {
         }
         assistant.words = { [weak self] in self?.spokenNames ?? [] }
         calls.words = assistant.words
+        calls.projects = { [weak self] in Array(Set(self?.conductor.workspaces.map(\.repoPath) ?? [])).sorted() }
         calls.directory = assistant.directory.appendingPathComponent("calls", isDirectory: true)
         calls.start()
         // Published values arrive just before they change.
-        callChanges = calls.objectWillChange.receive(on: DispatchQueue.main).sink { [weak self] _ in self?.updateBar(); self?.onPinned() }
+        callChanges = calls.objectWillChange.receive(on: DispatchQueue.main).sink { [weak self] _ in self?.callChanged() }
         media.onChange = { [weak self] in self?.updateBar(); self?.onMedia() }
         media.start()
         restoreTimers()
@@ -355,11 +369,30 @@ final class AppModel {
         return lines.joined(separator: "\n")
     }
 
+    func read(_ note: CallsModel.Note) {
+        self.note = note
+        page = .calls
+    }
+
+    private var wasTranscribing = false
+
+    private func callChanged() {
+        let isTranscribing = calls.isTranscribing
+        if isTranscribing, !wasTranscribing, isExpanded, page == .home { page = .call }
+        if calls.phase == .none, page == .call { page = .home }
+        wasTranscribing = isTranscribing
+        updateBar()
+        onPinned()
+    }
+
     func setExpanded(_ expanded: Bool) {
         guard expanded != isExpanded else { return }
         isExpanded = expanded
-        if !expanded { page = .home; chat = nil }
+        if !expanded { page = .home; chat = nil; note = nil }
+        calls.isShown = expanded
         if expanded {
+            // What's being said is what one looks for during a call.
+            if calls.isTranscribing { page = .call }
             // The settings it's read from can be long, and opening doesn't wait for them.
             sessionQueue.async { [installer] in
                 let isInstalled = installer.isInstalled

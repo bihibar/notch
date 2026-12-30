@@ -19,7 +19,8 @@ A small macOS app that lives in the notch.
 - **Running sessions:** click one to open its chat in Claude, Conductor or the terminal. For Claude and Conductor, you can write to it from the notch.
 - **Pictures and the screen:** paste, drop or pick a picture, attach the screen, or ask "what's on my screen?"
 - **Conductor:** see workspaces by repository, switch with a click or by voice, and start new tasks.
-- **Calls:** notices a call in any app and offers to transcribe it. Afterwards you get notes and the transcript. Needs macOS 26.
+- **Calls:** notices a call in any app and offers to transcribe it, with the words on screen as they're said. Afterwards you get notes and a transcript that says who said
+  what. Needs macOS 26.
 - **Hover:** the panel comes out of the notch where your pointer is, with everything on it and memory, CPU, disk, network and battery in one line.
 
 Written in Swift with no dependencies. Uses Liquid Glass on macOS 26 and the standard material on macOS 14 and 15.
@@ -58,8 +59,22 @@ new tab for something new, and looks facts up in the background.
 What it remembers is in `~/.notch/memory.md` and goes to Claude with each conversation. Notes are in `~/.notch/notes` and go there only when
 they're looked up. Passwords and card numbers are refused.
 
-Calls are noticed through Core Audio's own notices, so nothing polls. Audio is never stored. The transcript goes to Claude for
-the notes, and both are kept in `~/.notch/calls`. Tell people when you transcribe them; some places require their consent.
+Core Audio says when an app starts or stops using sound. While one does, Notch looks once a second whether that includes the
+microphone; otherwise nothing polls. An app that listens and plays is on a call; one that only listens is too if it has a meeting
+open, going by its window's title. During a call Notch saves the sound of both sides, 8 KB a second, looks at most once a second at who
+the call app says is talking, and transcribes both sides with Apple's recognizer. That takes about 5% of one core and is what the live
+page shows. The transcript is saved as soon as you hang up. The rest improves on it afterwards, behind everything else:
+
+1. `CallHelper`, a program of its own, turns the sound into words ([Parakeet](https://huggingface.co/moondream/parakeet-redux)) and
+   tells voices apart (pyannote), both through [FluidAudio](https://github.com/FluidInference/FluidAudio), then quits. Settings
+   downloads the models, 231 MB. Without them, in Low Power Mode or on a hot Mac, Apple's recognizer does it.
+2. The recording is deleted once it's written down. What the microphone heard of the other side is dropped, and voices get the names
+   the call app showed.
+3. Misheard names are compared with the people on the call, your projects and the packages they use.
+4. Claude Haiku lists what was said, decided and promised, with line numbers. Whatever those lines don't support is dropped, and the
+   notes are written from the rest. Only the text goes to Claude. "Keep calls on this Mac" uses Apple's on-device model instead.
+
+Notes and transcripts are kept in `~/.notch/calls`. Tell people when you transcribe them; some places require their consent.
 
 Conductor's local database is only read. Switching and new tasks go through its `conductor://` links.
 

@@ -61,7 +61,7 @@ final class ClaudeProcess {
         let result = await Command.run(location.executable, [
             "-p", "--model", "haiku", "--tools", "", "--strict-mcp-config", "--setting-sources", "",
             "--disable-slash-commands", "--no-session-persistence", "--system-prompt", prompt,
-        ], timeout: 180, input: Data(text.utf8), environment: ["PATH": location.path, Assistant.environmentKey: "1"], directory: directory)
+        ], timeout: 180, input: Data(text.utf8), environment: ["PATH": location.path, Assistant.environmentKey: "1", "MAX_THINKING_TOKENS": "0"], directory: directory)
         return result.ok && !result.output.isEmpty ? result.output : nil
     }
 

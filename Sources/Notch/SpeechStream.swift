@@ -1,5 +1,7 @@
 import AVFoundation
 import CoreMedia
+import NotchCore
+import os
 import Speech
 
 /// Live transcription with the speech model built into macOS 26. Everything stays on the Mac.
@@ -13,6 +15,8 @@ final class SpeechStream: @unchecked Sendable {
         /// Seconds since the first audio.
         var start: Double
         var end: Double
+        /// Only for calls, once it's final.
+        var words: [CallHearing.Word] = []
     }
 
     let pieces: AsyncThrowingStream<Piece, Error>
@@ -20,17 +24,17 @@ final class SpeechStream: @unchecked Sendable {
     private let audio: AsyncStream<AVAudioPCMBuffer>.Continuation
     private var work: Task<Void, Never>?
 
-    /// `isLive` also reports text that may still change. It costs more energy, so calls leave it off.
-    init(locale: Locale, isLive: Bool, words: [String] = []) {
+    /// Also reports text that may still change. A call isn't in a hurry, and needs to know when each word was said.
+    init(locale: Locale, words: [String] = [], isCall: Bool = false) {
         (pieces, output) = AsyncThrowingStream.makeStream()
         let (buffers, audio) = AsyncStream<AVAudioPCMBuffer>.makeStream()
         self.audio = audio
         let output = output
-        work = Task.detached(priority: isLive ? .userInitiated : .utility) {
+        work = Task.detached(priority: isCall ? .utility : .userInitiated) {
             do {
                 let module = SpeechTranscriber(locale: locale, transcriptionOptions: [],
-                                               reportingOptions: isLive ? [.volatileResults, .fastResults] : [], attributeOptions: [])
-                let analyzer = SpeechAnalyzer(modules: [module], options: .init(priority: isLive ? .userInitiated : .utility,
+                                               reportingOptions: [.volatileResults, .fastResults], attributeOptions: isCall ? [.audioTimeRange] : [])
+                let analyzer = SpeechAnalyzer(modules: [module], options: .init(priority: isCall ? .utility : .userInitiated,
                                                                                 modelRetention: .whileInUse))
                 guard let format = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [module]) else {
                     throw Listener.Failure.unavailable
@@ -43,7 +47,8 @@ final class SpeechStream: @unchecked Sendable {
                 let results = Task {
                     for try await result in module.results {
                         output.yield(Piece(text: String(result.text.characters), isFinal: result.isFinal,
-                                           start: result.range.start.seconds, end: result.range.end.seconds))
+                                           start: result.range.start.seconds, end: result.range.end.seconds,
+                                           words: isCall && result.isFinal ? Self.words(result.text) : []))
                     }
                 }
                 let converter = Converter(to: format)
@@ -77,8 +82,38 @@ final class SpeechStream: @unchecked Sendable {
         output.finish()
     }
 
+    private static func words(_ text: AttributedString) -> [CallHearing.Word] {
+        text.runs.compactMap { run in
+            let word = String(text[run.range].characters).trimmingCharacters(in: .whitespacesAndNewlines)
+            return word.isEmpty ? nil : run.audioTimeRange.map { .init(word, $0.start.seconds, $0.end.seconds) }
+        }
+    }
+
+    /// The words of a recording, with their times.
+    static func words(in recording: URL, locale: Locale) async throws -> [CallHearing.Word] {
+        let module = SpeechTranscriber(locale: locale, transcriptionOptions: [], reportingOptions: [], attributeOptions: [.audioTimeRange])
+        let analyzer = SpeechAnalyzer(modules: [module], options: .init(priority: .utility, modelRetention: .whileInUse))
+        let file = try AVAudioFile(forReading: recording)
+        guard file.length > 0 else { return [] }
+        async let words = module.results.reduce(into: [CallHearing.Word]()) { words, result in
+            words += Self.words(result.text)
+        }
+        if let end = try await analyzer.analyzeSequence(from: file) { try await analyzer.finalizeAndFinish(through: end) } else { await analyzer.cancelAndFinishNow() }
+        return try await words
+    }
+
     /// The language to listen in, once its model is on this Mac. Otherwise starts Apple's download and gives nil for now.
     static func readyLocale() async -> Locale? {
+        if let known = known.withLock({ $0 }) { return known }
+        let locale = await findLocale()
+        known.withLock { $0 = locale }
+        return locale
+    }
+
+    /// Asking the system takes a moment, which a call that has begun doesn't have.
+    private static let known = OSAllocatedUnfairLock<Locale?>(initialState: nil)
+
+    private static func findLocale() async -> Locale? {
         guard SpeechTranscriber.isAvailable else { return nil }
         var locale = await SpeechTranscriber.supportedLocale(equivalentTo: .current)
         if locale == nil { locale = await SpeechTranscriber.supportedLocale(equivalentTo: Locale(identifier: "en_US")) }
@@ -91,7 +126,7 @@ final class SpeechStream: @unchecked Sendable {
 }
 
 /// Resamples to one format, whatever comes in. Used from one task.
-private final class Converter: @unchecked Sendable {
+final class Converter: @unchecked Sendable {
     private let format: AVAudioFormat
     private var converter: AVAudioConverter?
 

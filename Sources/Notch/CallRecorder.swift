@@ -2,34 +2,42 @@ import AVFoundation
 import CoreAudio
 import NotchCore
 
-/// Listens to both sides of a call and passes on the words. Audio is never stored or sent anywhere.
+/// Keeps both sides of a call as two small files, 8 KB a second together, until its notes are written, and passes the sound on to be
+/// transcribed.
 @available(macOS 26.0, *)
 @MainActor
 final class CallRecorder {
+    let mine: URL
+    let theirs: URL
     private let app: String
-    private let locale: Locale
-    private let onLine: (CallTranscript.Line) -> Void
+    private let folder: URL
     private let engine = AVAudioEngine()
-    private let mine: SpeechStream
-    private let theirs: SpeechStream
-    private var readers: [Task<Void, Never>] = []
+    private let myTrack: CallTrack
+    private let theirTrack: CallTrack
     private var tap: SystemAudioTap?
     private var observer: NSObjectProtocol?
     private var deviceListener: AudioObjectPropertyListenerBlock?
+    private var processListener: AudioObjectPropertyListenerBlock?
+    private var tapped: Set<AudioObjectID> = []
     private var restart: Task<Void, Never>?
 
-    init(app: String, locale: Locale, words: [String], onLine: @escaping (CallTranscript.Line) -> Void) {
+    /// Everything recorded goes in here, and nothing stays.
+    static func folder(in directory: URL) -> URL { directory.appendingPathComponent(".recording", isDirectory: true) }
+
+    init(app: String, directory: URL, onMine: @escaping CallTrack.Sound, onTheirs: @escaping CallTrack.Sound) throws {
         self.app = app
-        self.locale = locale
-        self.onLine = onLine
-        mine = SpeechStream(locale: locale, isLive: false, words: words)
-        theirs = SpeechStream(locale: locale, isLive: false, words: words)
+        folder = Self.folder(in: directory).appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        mine = folder.appendingPathComponent("mine.caf")
+        theirs = folder.appendingPathComponent("theirs.caf")
+        let start = ContinuousClock.now
+        myTrack = try CallTrack(mine, start: start, onSound: onMine)
+        theirTrack = try CallTrack(theirs, start: start, onSound: onTheirs)
     }
 
     func start() throws {
         try startTap()
         try startMicrophone()
-        readers = [read(mine, isUser: true), read(theirs, isUser: false)]
         // Headphones going in or out change the devices underneath both.
         observer = NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.devicesChanged() }
@@ -38,24 +46,23 @@ final class CallRecorder {
         deviceListener = listener
         var address = Audio.address(kAudioHardwarePropertyDefaultOutputDevice)
         AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &address, .main, listener)
-    }
-
-    /// Stops listening, then waits for the last words.
-    func finish() async {
-        stopAudio()
-        mine.finish()
-        theirs.finish()
-        let readers = readers
-        let limit = Task { [mine, theirs] in
-            try await Task.sleep(for: .seconds(20))
-            mine.cancel()
-            theirs.cancel()
+        // With nobody else there yet, the part of the app that plays them may not be running.
+        let processListener: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                let current = Set(self.processes)
+                if !current.isEmpty, current != self.tapped { self.devicesChanged() }
+            }
         }
-        for reader in readers { await reader.value }
-        limit.cancel()
+        self.processListener = processListener
+        var list = Audio.address(kAudioHardwarePropertyProcessObjectList)
+        AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &list, .main, processListener)
     }
 
-    private func stopAudio() {
+    private var processes: [AudioObjectID] { Audio.processes().filter { CallApp.owner(of: Audio.bundle($0)) == app } }
+
+    /// Stops listening. The files are complete afterwards.
+    func finish() async {
         restart?.cancel()
         if let observer { NotificationCenter.default.removeObserver(observer) }
         observer = nil
@@ -64,34 +71,33 @@ final class CallRecorder {
             AudioObjectRemovePropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &address, .main, deviceListener)
         }
         deviceListener = nil
+        if let processListener {
+            var address = Audio.address(kAudioHardwarePropertyProcessObjectList)
+            AudioObjectRemovePropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &address, .main, processListener)
+        }
+        processListener = nil
         engine.inputNode.removeTap(onBus: 0)
         engine.stop()
         tap = nil
+        await myTrack.close()
+        await theirTrack.close()
     }
 
-    private func read(_ stream: SpeechStream, isUser: Bool) -> Task<Void, Never> {
-        let start = Date()
-        return Task { [onLine] in
-            do {
-                for try await piece in stream.pieces where piece.isFinal {
-                    onLine(.init(isUser: isUser, text: piece.text, start: start.addingTimeInterval(piece.start), end: start.addingTimeInterval(piece.end)))
-                }
-            } catch {}
-        }
-    }
+    func discard() { try? FileManager.default.removeItem(at: folder) }
 
     private func startMicrophone() throws {
         let format = engine.inputNode.outputFormat(forBus: 0)
         guard format.channelCount > 0, format.sampleRate > 0 else { throw Listener.Failure.unavailable }
-        engine.inputNode.installTap(onBus: 0, bufferSize: 8192, format: format) { [mine] buffer, _ in mine.add(buffer) }
+        engine.inputNode.installTap(onBus: 0, bufferSize: 8192, format: format) { [myTrack] buffer, _ in myTrack.add(buffer) }
         engine.prepare()
         try engine.start()
     }
 
     private func startTap() throws {
-        let processes = Audio.processes().filter { CallApp.owner(of: Audio.bundle($0)) == app }
+        let processes = processes
         guard !processes.isEmpty else { throw Listener.Failure.unavailable }
-        tap = try SystemAudioTap(processes: processes) { [theirs] in theirs.add($0) }
+        tap = try SystemAudioTap(processes: processes) { [theirTrack] in theirTrack.add($0) }
+        tapped = Set(processes)
     }
 
     private func devicesChanged() {
@@ -105,6 +111,68 @@ final class CallRecorder {
             engine.stop()
             try? startTap()
             try? startMicrophone()
+        }
+    }
+}
+
+/// One side of the call as compressed speech. Its clock is the call's: whatever is missing while devices change is silence.
+@available(macOS 26.0, *)
+final class CallTrack: @unchecked Sendable {
+    typealias Sound = @Sendable (AVAudioPCMBuffer) -> Void
+    /// Everything that goes into the file, silence included, so its clock is the same.
+    private let onSound: Sound
+    // Only touched on the queue.
+    private var file: AVAudioFile?
+    private let converter: Converter
+    private var written: Double = 0
+    private let start: ContinuousClock.Instant
+    private let queue = DispatchQueue(label: "call-track", qos: .utility)
+
+    init(_ url: URL, start: ContinuousClock.Instant, onSound: @escaping Sound) throws {
+        self.start = start
+        self.onSound = onSound
+        let file = try AVAudioFile(forWriting: url, settings: [
+            AVFormatIDKey: kAudioFormatMPEG4AAC, AVSampleRateKey: 16000, AVNumberOfChannelsKey: 1, AVEncoderBitRateKey: 32000,
+        ], commonFormat: .pcmFormatFloat32, interleaved: false)
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+        self.file = file
+        converter = Converter(to: file.processingFormat)
+    }
+
+    /// The buffer must not be reused by the caller.
+    func add(_ buffer: AVAudioPCMBuffer) {
+        let end = (ContinuousClock.now - start) / .seconds(1)
+        queue.async { [self] in
+            guard let file, let sound = converter.convert(buffer) else { return }
+            let length = Double(sound.frameLength) / 16000
+            fill(until: end - length, in: file)
+            try? file.write(from: sound)
+            onSound(sound)
+            written += length
+        }
+    }
+
+    private func fill(until time: Double, in file: AVAudioFile) {
+        // Buffers arrive a little unevenly.
+        guard time - written > 0.4 else { return }
+        while time - written > 0.01 {
+            let frames = AVAudioFrameCount(min(time - written, 1) * 16000)
+            guard let silence = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: frames), let samples = silence.floatChannelData else { return }
+            silence.frameLength = frames
+            samples[0].update(repeating: 0, count: Int(frames))
+            do { try file.write(from: silence) } catch { return }
+            onSound(silence)
+            written += Double(frames) / 16000
+        }
+    }
+
+    /// The file is only readable once it's closed.
+    func close() async {
+        await withCheckedContinuation { done in
+            queue.async { [self] in
+                file = nil
+                done.resume()
+            }
         }
     }
 }

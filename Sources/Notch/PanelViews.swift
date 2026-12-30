@@ -25,6 +25,12 @@ struct UsageRow: View {
                      Format.percent(battery.fraction) + (battery.isCharging ? ", charging" : ""), isLow: battery.fraction <= 0.2 && !battery.isPluggedIn)
             }
             Spacer(minLength: 4)
+            Button { model.page = .calls } label: {
+                Image(systemName: "text.document.fill").frame(width: 24, height: 24).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Calls")
+            .help("Past calls")
             Button { model.page = .settings } label: {
                 Image(systemName: "gearshape.fill").frame(width: 24, height: 24).contentShape(Rectangle())
             }
@@ -68,7 +74,7 @@ struct HomeView: View {
                     Button("Stop") { model.dismissRinging() }.prominentGlassButton()
                 }
             }
-            CallSection(calls: calls)
+            CallSection(calls: calls, showLive: { model.page = .call }, read: model.read)
             MediaRow(media: model.media)
             if let error = model.connectError {
                 Label(error, systemImage: "exclamationmark.triangle.fill").font(.callout).symbolRenderingMode(.multicolor)
@@ -128,6 +134,8 @@ struct HomeView: View {
 
 private struct CallSection: View {
     @ObservedObject var calls: CallsModel
+    let showLive: () -> Void
+    let read: (CallsModel.Note) -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -153,37 +161,30 @@ private struct CallSection: View {
                     TimelineView(.periodic(from: since, by: 1)) { context in
                         Text(Format.elapsed(context.date.timeIntervalSince(since))).monospacedDigit().foregroundStyle(.secondary)
                     }
+                    CircleButton("Show the transcript", symbol: "text.bubble", action: showLive)
                     Button("Stop") { calls.stop() }
                 }
             case .writing:
-                HStack(spacing: 10) {
-                    WorkingDots().frame(width: 20).accessibilityHidden(true)
-                    Text("Writing up the call").font(.headline)
-                }
+                Button(action: showLive) { ShimmerText("Writing up the call").frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle()) }
+                    .buttonStyle(.plain)
+                    .help("Show the transcript")
             }
             if let problem = calls.problem {
                 Label(problem, systemImage: "exclamationmark.triangle.fill").font(.callout).symbolRenderingMode(.multicolor)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            // The latest call stays at hand for the rest of the day.
-            if let note = calls.ready ?? calls.notes.first.flatMap({ $0.name.hasPrefix(today) ? $0 : nil }) {
+            if let note = calls.latest {
                 HStack(spacing: 8) {
-                    Image(systemName: "text.document").foregroundStyle(.secondary).frame(width: 20).accessibilityHidden(true)
                     VStack(alignment: .leading, spacing: 1) {
                         Text(note.title).font(.headline).lineLimit(1)
                         Text(calls.ready == nil ? "Call notes" : "Call notes are ready").font(.subheadline).foregroundStyle(.secondary)
                     }
                     Spacer()
-                    CircleButton("Copy notes and transcript", symbol: "doc.on.doc") { calls.copy(note) }
-                    Button("Open") { calls.open(note) }
+                    Button("Read") { read(note) }
+                    CircleButton("Remove from here", symbol: "xmark") { calls.dismiss(note) }
                 }
             }
         }
-    }
-
-    private var today: String {
-        let day = Calendar.current.dateComponents([.year, .month, .day], from: Date())
-        return String(format: "%04d-%02d-%02d", day.year ?? 0, day.month ?? 0, day.day ?? 0)
     }
 }
 
@@ -243,7 +244,7 @@ struct ConductorPage: View {
 }
 
 /// A row that lights up under the pointer, so it's clear it can be clicked.
-private struct RowButton: ButtonStyle {
+struct RowButton: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View { Row(configuration: configuration) }
 
     private struct Row: View {
@@ -346,7 +347,18 @@ struct SettingsPage: View {
                 Binding(get: { model.connectsClaude }, set: { model.setConnectsClaude($0) }))
             if let error = model.connectError { Text(error).font(.caption).foregroundStyle(.orange) }
             if #available(macOS 26.0, *) {
-                row("Transcribe calls without asking", "Audio isn't kept. Transcripts go to Claude for notes.", $calls.isAutomatic)
+                row("Transcribe calls without asking", "The recording is deleted once it's written down.", $calls.isAutomatic)
+                row("Keep calls on this Mac", "Notes come from a smaller model instead of Claude, and are rougher.", $calls.staysHere)
+                if !calls.isPrepared {
+                    HStack {
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text("Tell voices apart in calls")
+                            Text("Also hears names better. \(CallHelper.size), used only after a call.").font(.caption).foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        if calls.isPreparing { ProgressView().controlSize(.small).accessibilityLabel("Downloading") } else { Button("Download") { calls.prepare() } }
+                    }
+                }
             }
             if #available(macOS 26.0, *) {
                 row("Read answers aloud", "While you talk to it. They're always shown as text.",
@@ -403,7 +415,7 @@ struct SettingsPage: View {
     }
 }
 
-private struct PageHeader: View {
+struct PageHeader: View {
     let title: String
     let back: () -> Void
 

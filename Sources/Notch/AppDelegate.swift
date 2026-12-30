@@ -291,7 +291,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let menuBar = screen.frame.maxY - screen.visibleFrame.maxY
             model.notchSize = CGSize(width: 140, height: menuBar > 0 ? menuBar : 24)
         }
-        let size = CGSize(width: 480, height: min(800, screen.frame.height))
+        let size = CGSize(width: 680, height: min(800, screen.frame.height))
         panel.setFrame(NSRect(x: (screen.frame.midX - size.width / 2).rounded(), y: screen.frame.maxY - size.height,
                               width: size.width, height: size.height), display: true)
         shell.place()

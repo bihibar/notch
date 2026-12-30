@@ -5,6 +5,8 @@ import UniformTypeIdentifiers
 /// What's in the panel. `PanelShell` draws the glass behind it and uncovers it.
 struct PanelContent: View {
     static let width: CGFloat = 380
+    /// Room for a conversation.
+    static let callWidth: CGFloat = 580
 
     let model: AppModel
     let assistant: AssistantModel
@@ -28,6 +30,8 @@ struct PanelContent: View {
                 Kept(visit: visit, isShown: page == .home) { HomeView(model: model, calls: calls) }
                 Kept(visit: visit, isShown: page == .conductor) { ConductorPage(model: model) }
                 Kept(visit: visit, isShown: page == .settings) { SettingsPage(model: model, calls: calls, isShown: page == .settings) }
+                if #available(macOS 26.0, *), page == .call, let live = calls.live as? LiveCall { CallPage(model: model, calls: calls, live: live) }
+                if page == .calls { CallsPage(model: model, calls: calls) }
                 if page == .chat, let chat = model.chat { ChatPage(model: model, chat: chat) }
                 }
             } }
@@ -40,13 +44,14 @@ struct PanelContent: View {
         .overlay {
             if isTargeted { RoundedRectangle(cornerRadius: 20, style: .continuous).strokeBorder(.white.opacity(0.7), lineWidth: 2).padding(8).allowsHitTesting(false) }
         }
-        .frame(width: Self.width)
+        .frame(width: model.isWide ? Self.callWidth : Self.width)
         .fixedSize()
         .onGeometryChange(for: CGSize.self) { $0.size } action: { onSize($0) }
         // The hardware it grows out of is black, so its content is always light on dark.
         .environment(\.colorScheme, .dark)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .onChange(of: model.page) { onPage() }
+        .onChange(of: model.note) { onPage() }
         .onChange(of: assistant.isOpen) { onPage() }
         .onChange(of: assistant.isHearing) { if assistant.isOpen { onPage() } }
     }
@@ -165,12 +170,18 @@ struct WingView: View {
                 TimelineView(.periodic(from: timer.end, by: 1)) { context in
                     Text(timer.remaining(at: context.date)).foregroundStyle(.orange)
                 }
-            case (.call, .left): Image(systemName: "record.circle").foregroundStyle(.red).accessibilityLabel("Transcribing a call")
+            case (.call(let since), .left):
+                Image(systemName: since == nil ? "phone.fill" : "record.circle").foregroundStyle(since == nil ? .green : .red)
+                    .accessibilityLabel(since == nil ? "On a call" : "Transcribing a call")
             case (.call(let since), .right):
                 // Minutes only, so a long call isn't an hour of redrawing.
-                TimelineView(.periodic(from: since, by: 60)) { context in
-                    Text("\(max(0, Int(context.date.timeIntervalSince(since) / 60)))m").foregroundStyle(.secondary)
+                if let since {
+                    TimelineView(.periodic(from: since, by: 60)) { context in
+                        Text("\(max(0, Int(context.date.timeIntervalSince(since) / 60)))m").foregroundStyle(.secondary)
+                    }
                 }
+            case (.callNotes, .left): Image(systemName: "text.document").foregroundStyle(.secondary).accessibilityLabel("Writing up the call")
+            case (.callNotes, .right): EmptyView()
             case (.media, .left): MediaArt(image: model.media.art, side: 20, radius: 5)
             case (.media, .right): SoundBars().accessibilityElement().accessibilityLabel("Playing \(model.media.track?.title ?? "")")
             case (nil, _): EmptyView()

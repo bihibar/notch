@@ -37,11 +37,13 @@ final class AppControl {
         return (try? await describe(app, patience: 1, limit: 0.4)) ?? ""
     }
 
+    static func isBrowser(_ app: NSRunningApplication) -> Bool { browserNames.contains(app.localizedName?.lowercased() ?? "") && app.bundleIdentifier != "com.apple.Safari" }
+
     /// Browsers and Electron apps describe their windows only when asked to.
-    private static func wake(_ app: NSRunningApplication) {
+    static func wake(_ app: NSRunningApplication) {
         let element = AXUIElementCreateApplication(app.processIdentifier)
         AXUIElementSetAttributeValue(element, "AXManualAccessibility" as CFString, kCFBooleanTrue)
-        if browserNames.contains(app.localizedName?.lowercased() ?? ""), app.bundleIdentifier != "com.apple.Safari" {
+        if isBrowser(app) {
             AXUIElementSetAttributeValue(element, "AXEnhancedUserInterface" as CFString, kCFBooleanTrue)
         }
     }

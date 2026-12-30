@@ -98,7 +98,7 @@ final class LiveListener {
     /// A new stream takes over with the next buffer, so nothing said in between is lost.
     private func next() {
         guard let locale else { return }
-        let stream = SpeechStream(locale: locale, isLive: true, words: words), current = run
+        let stream = SpeechStream(locale: locale, words: words), current = run
         soundSinceSwap = 0
         feed.swap(stream)?.finish()
         unfinished += 1

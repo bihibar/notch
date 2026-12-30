@@ -87,7 +87,7 @@ final class PanelShell: NSView {
             clip.frame = bounds
             shape.frame = bounds
             stage.frame = bounds
-            content.frame = NSRect(x: bounds.midX - PanelContent.width / 2, y: 0, width: PanelContent.width, height: bounds.height - model.notchSize.height)
+            content.frame = NSRect(x: bounds.midX - PanelContent.callWidth / 2, y: 0, width: PanelContent.callWidth, height: bounds.height - model.notchSize.height)
             fit(open)
         }
         edges = Edges(isOpen ? open : closed)
@@ -155,6 +155,7 @@ final class PanelShell: NSView {
     /// The panel's content became taller or shorter.
     /// The new page fades in, and the last one is gone at once: two overlapping pages can't be read.
     func pageChanged() {
+        if isOpen, shade.colors as? [CGColor] != colors(isSolid: false) { shade(isSolid: false, over: 0.2) }
         guard isOpen, !isStill, let layer = content.layer else { return }
         let fade = CABasicAnimation(keyPath: "opacity")
         fade.fromValue = 0
@@ -311,7 +312,7 @@ final class PanelShell: NSView {
     /// Black like the notch as it leaves and arrives there. Clear enough otherwise for the glass to bend what's behind it, but darker
     /// while listening, where light only shows against the dark.
     private func colors(isSolid: Bool) -> [CGColor] {
-        let (middle, end) = isSolid ? (1, 1) : isHearing ? (0.92, 0.8) : (0.6, 0.3)
+        let (middle, end) = isSolid ? (1, 1) : isHearing ? (0.92, 0.8) : model.isWide ? (0.86, 0.72) : (0.6, 0.3)
         return [1, 1, middle, end].map { CGColor(gray: 0, alpha: $0) }
     }
 

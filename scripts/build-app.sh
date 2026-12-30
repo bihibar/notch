@@ -7,7 +7,7 @@ cd "$(dirname "$0")/.."
 swift build -c release --product Notch -Xswiftc -Osize
 app=build/Notch.app
 rm -rf "$app"
-mkdir -p "$app/Contents/MacOS" "$app/Contents/Frameworks"
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Frameworks" "$app/Contents/Helpers"
 cp "$(swift build -c release --show-bin-path)/Notch" "$app/Contents/MacOS/Notch"
 # Half of it is names only a debugger needs.
 strip "$app/Contents/MacOS/Notch"
@@ -17,6 +17,10 @@ xcrun vtool -set-build-version macos 14.0 "$sdk" -replace -output "$app/Contents
 # Runs inside the system's perl, which may ask for either kind.
 clang -dynamiclib -fobjc-arc -Os -framework Foundation -framework ImageIO -framework CoreGraphics -arch arm64 -arch arm64e -mmacosx-version-min=14.0 Helper/media.m -o "$app/Contents/Frameworks/NotchMedia.dylib"
 strip -x "$app/Contents/Frameworks/NotchMedia.dylib"
+# Writes down calls. A program of its own, so none of it is in memory between them.
+swift build -c release --package-path CallHelper -Xswiftc -Osize
+cp "$(swift build -c release --package-path CallHelper --show-bin-path)/NotchCalls" "$app/Contents/Helpers/NotchCalls"
+strip "$app/Contents/Helpers/NotchCalls"
 mkdir -p "$app/Contents/Resources"
 cp Helper/Shortcuts/*.shortcut "$app/Contents/Resources/"
 cat > "$app/Contents/Info.plist" <<'PLIST'
@@ -32,7 +36,7 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
     <key>CFBundleVersion</key><string>1</string>
     <key>LSMinimumSystemVersion</key><string>14.0</string>
     <key>LSUIElement</key><true/>
-    <key>NSMicrophoneUsageDescription</key><string>Notch listens when you ask it something.</string>
+    <key>NSMicrophoneUsageDescription</key><string>Notch listens when you ask it something, and to your side of a call you ask it to transcribe.</string>
     <key>NSSpeechRecognitionUsageDescription</key><string>Notch turns what you say into text.</string>
     <key>NSAudioCaptureUsageDescription</key><string>Notch transcribes the other side of a call when you ask it to.</string>
     <key>NSCalendarsFullAccessUsageDescription</key><string>Notch checks and adds events when you ask.</string>
@@ -44,7 +48,7 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
 PLIST
 # With a developer certificate macOS remembers permissions across rebuilds. Without one it asks again each time.
 identity=$(security find-identity -v -p codesigning 2>/dev/null | awk '/Apple Development|Developer ID Application/ { print $2; exit }')
-codesign --force --sign "${identity:--}" "$app/Contents/Frameworks/NotchMedia.dylib"
+codesign --force --sign "${identity:--}" "$app/Contents/Frameworks/NotchMedia.dylib" "$app/Contents/Helpers/NotchCalls"
 codesign --force --sign "${identity:--}" "$app"
 
 if [ "${1:-}" = "--install" ]; then

@@ -95,6 +95,222 @@ final class AgentsAndDictationTests: XCTestCase {
         XCTAssertEqual(DictatedText.joined("More", after: " "), "More")
         XCTAssertEqual(DictatedText.joined("More", after: "("), "More")
         XCTAssertEqual(DictatedText.joined("More", after: nil), "More")
+        XCTAssertEqual(DictatedText.tidy(" Um, I think, uh, we should we should start with the the first page.  New paragraph. That is all. "),
+                       "I think, we should start with the first page.\n\nThat is all.")
+        // Other languages keep every word: "um" is one in German.
+        XCTAssertEqual(DictatedText.tidy("Um die Ecke, die die Katze mag. New line.", language: "de"), "Um die Ecke, die die Katze mag. New line.")
+        // Nothing isn't what was said.
+        XCTAssertEqual(DictatedText.tidy("Um."), "Um.")
+        XCTAssertEqual(DictatedText.tidy(""), "")
+    }
+
+    private func words(_ text: String) -> [String] { text.split(separator: " ").map(String.init) }
+
+    func testSoundsOfThinkingAreLeftOut() {
+        func tidy(_ text: String) -> String { DictatedText.withoutFillers(words(text)).joined(separator: " ") }
+        XCTAssertEqual(tidy("Um, I think, uh, we should go"), "I think, we should go")
+        XCTAssertEqual(tidy("Uh the first one"), "The first one")
+        XCTAssertEqual(tidy("It works. Um, and then it stops"), "It works. And then it stops")
+        XCTAssertEqual(tidy("We should stop, um."), "We should stop.")
+        XCTAssertEqual(tidy("Is that right, uh?"), "Is that right?")
+        XCTAssertEqual(tidy("We could, uh"), "We could")
+        XCTAssertEqual(tidy("That is all. Um."), "That is all.")
+        for kept in ["An umbrella, uh-huh, and the ER", "Hmm, the sum of it", "Uhura and Umar said so"] { XCTAssertEqual(tidy(kept), kept) }
+    }
+
+    func testStumblesAreSaidOnce() {
+        func tidy(_ text: String) -> String { DictatedText.withoutRepeats(words(text)).joined(separator: " ") }
+        XCTAssertEqual(tidy("Start with the the first page"), "Start with the first page")
+        XCTAssertEqual(tidy("I I think it’s it's fine and and so on"), "I think it’s fine and so on")
+        XCTAssertEqual(tidy("We should we should start"), "We should start")
+        XCTAssertEqual(tidy("The first the first page"), "The first page")
+        XCTAssertEqual(tidy("It was the the."), "It was the.")
+        XCTAssertEqual(tidy("Yes I can I can."), "Yes I can.")
+        // Said twice on purpose, or not the same thing twice.
+        for kept in ["I had had enough", "I know that that is true", "No no no", "Very very good", "He said he said no", "You know you know him",
+                     "Again and again and again", "More and more and more", "Day by day by day", "What it was was a mistake", "Log in in the morning",
+                     "Look at at least two", "My my", "It was the, the first", "The cat the dog", "Go to to see it", "Bye bye", "Very good, very good.", "No no, no no"] {
+            XCTAssertEqual(tidy(kept), kept)
+        }
+    }
+
+    /// What goes in is what was meant. On the left what was heard, on the right what's typed; where there's only one, it's typed as heard.
+    static let meant: [(String, String?)] = [
+        ("Um, I think, uh, we should go.", "I think, we should go."),
+        ("Er, send it tomorrow.", "Send it tomorrow."),
+        ("It was, like, really big.", "It was really big."),
+        ("It was, you know, a long day.", "It was a long day."),
+        ("You know, it might just work.", "It might just work."),
+        ("I I want the the blue one.", "I want the blue one."),
+        ("Send it to, send it to Ana today.", "Send it to Ana today."),
+        ("We should we should start now.", "We should start now."),
+        ("Meet me at five, no, six.", "Meet me at six."),
+        ("Meet me at five, no, wait, six.", "Meet me at six."),
+        ("Meet me at five, wait no, six.", "Meet me at six."),
+        ("Tell Rowan, I mean Ana, about it.", "Tell Ana, about it."),
+        ("Send it to Rowan, no, to Ana.", "Send it to Ana."),
+        ("Go to the store, I mean, to the market.", "Go to the market."),
+        ("Let's meet on Monday, sorry, Tuesday at noon.", "Let's meet on Tuesday at noon."),
+        ("Please order two, actually make it three.", "Please order three."),
+        ("Book a table for four, or rather five.", "Book a table for five."),
+        ("The total is 40, no, 45 dollars.", "The total is 45 dollars."),
+        ("It starts in March, I mean April.", "It starts in April."),
+        ("Put it on the table, no, on the shelf.", "Put it on the shelf."),
+        ("Buy some milk. Scratch that. Buy some eggs.", "Buy some eggs."),
+        ("Call the bank and, scratch that, email them today.", "Email them today."),
+        ("First point. New line. Second point.", "First point.\nSecond point."),
+        ("Sounds good.", "Sounds good"),
+        // What only looks like one of those.
+        ("No, I don't think so.", nil),
+        ("I like it.", nil),
+        ("Actually it works.", nil),
+        ("I know that that is true.", nil),
+        ("Yes, I mean it.", nil),
+        ("I mean, it could work.", nil),
+        ("I had had enough.", nil),
+        ("He said he said no.", nil),
+        ("Very good, very good.", nil),
+        ("Sorry, I was late.", nil),
+        ("I said yes, sorry, I was late.", nil),
+        ("Wait, no one told me.", nil),
+        ("There is no milk, no, I checked.", nil),
+        ("You know what I mean.", nil),
+        ("Do you like, or love, it?", nil),
+        ("Scratch that itch for me.", nil),
+        ("The ER was full.", nil),
+        ("Again and again and again.", nil),
+        ("We left at five, no later.", nil),
+        ("I met Sam, no, Dan was there.", nil),
+        ("It was two, no, I am sure it was two.", nil),
+        ("Come at five, actually it works better at six.", nil),
+        ("Add a new line to the file.", nil),
+    ]
+
+    func testWhatWasMeant() {
+        for (heard, meant) in Self.meant { XCTAssertEqual(DictatedText.tidy(heard), meant ?? heard, heard) }
+        // Quick enough not to be noticed: under a millisecond each.
+        let start = Date()
+        for _ in 0..<20 { for (heard, _) in Self.meant { _ = DictatedText.tidy(heard) } }
+        XCTAssertLessThan(Date().timeIntervalSince(start) / Double(20 * Self.meant.count), 0.001)
+    }
+
+    func testTwoRecognizersMendEachOther() {
+        let known: Set = ["we", "need", "chairs", "for", "the", "wedding", "call", "plumber", "a", "sink", "kitchen", "and", "tables", "big", "cloud", "ask", "to", "look"]
+        func mended(_ text: String, _ other: String) -> String { DictatedText.mended(text, with: other) { known.contains($0.lowercased()) } }
+        XCTAssertEqual(mended("We need chayaras for the vedin.", "We need chairs for the wedding"), "We need chairs for the wedding.")
+        XCTAssertEqual(mended("Plummer, call the plummer.", "plumber call a plumber"), "Plumber, call the plumber.")
+        // A real word stays whatever the other heard, and so does what may be a name.
+        XCTAssertEqual(mended("Ask Claude to look", "Ask cloud to look"), "Ask Claude to look")
+        XCTAssertEqual(mended("We need Zorvex chairs", "We need the chairs"), "We need Zorvex chairs")
+        XCTAssertEqual(mended("Call the plumber", "Call a sink"), "Call the plumber")
+        // Where the two don't line up word for word, or the other has no word either, nothing is known.
+        XCTAssertEqual(mended("We need vedin tables", "We need the big wedding tables"), "We need vedin tables")
+        XCTAssertEqual(mended("We need vedin", "We need vedding"), "We need vedin")
+        XCTAssertEqual(mended("We need vedin", ""), "We need vedin")
+    }
+
+    func testLinesThatWereAskedFor() {
+        func tidy(_ text: String) -> String { DictatedText.withLines(words(text)) }
+        XCTAssertEqual(tidy("First page. New line. And then the second."), "First page.\nAnd then the second.")
+        XCTAssertEqual(tidy("One. New paragraph. Two. new line Three."), "One.\n\nTwo. new line Three.")
+        XCTAssertEqual(tidy("Is that all? New Paragraph! Yes."), "Is that all?\n\nYes.")
+        XCTAssertEqual(tidy("First point. New line"), "First point.\n")
+        XCTAssertEqual(tidy("New line."), "\n")
+        // Said about lines, not for one.
+        for kept in ["Add a new line to the file.", "Start with the first page new line. And then more.", "A new paragraph. Then more.", "It's new. Line them up.",
+                     "That's it. New line of products."] {
+            XCTAssertEqual(tidy(kept), kept)
+        }
+    }
+
+    func testNamesAsTheyAreWritten() {
+        let names = ["GitHub", "iTerm", "Notes", "Next", "Visual Studio Code", "QA"]
+        XCTAssertEqual(DictatedText.named(words("Push it to github, then open Iterm."), names), words("Push it to GitHub, then open iTerm."))
+        // A name that's also a word, or too short to be sure of.
+        XCTAssertEqual(DictatedText.named(words("Take notes for the next one, qa included"), names), words("Take notes for the next one, qa included"))
+        XCTAssertEqual(DictatedText.named(words("Nothing to do"), []), words("Nothing to do"))
+    }
+
+    func testAWordOrTwoHaveNoFullStop() {
+        XCTAssertEqual(DictatedText.withoutLoneStop("Sounds good."), "Sounds good")
+        XCTAssertEqual(DictatedText.withoutLoneStop("Yes."), "Yes")
+        for kept in ["Sounds very good.", "Is it?", "Go!", "Wait...", "The U.S.", "Yes. No.", "Yes", ""] { XCTAssertEqual(DictatedText.withoutLoneStop(kept), kept) }
+    }
+
+    func testGoingOnInTheMiddleOfASentence() {
+        XCTAssertEqual(DictatedText.joined("Then we left.", after: "and "), "then we left.")
+        XCTAssertEqual(DictatedText.joined("Then we left.", after: "word"), " then we left.")
+        XCTAssertEqual(DictatedText.joined("It's fine", after: "ok, "), "it's fine")
+        // After a sentence, at the start, or where what's in front isn't known.
+        XCTAssertEqual(DictatedText.joined("Then we left.", after: "done. "), "Then we left.")
+        XCTAssertEqual(DictatedText.joined("Then we left.", after: "\n"), "Then we left.")
+        XCTAssertEqual(DictatedText.joined("Then we left.", after: nil), "Then we left.")
+        // A name, "I", something spelled out, and another language keep their capital.
+        XCTAssertEqual(DictatedText.joined("Paris is nice", after: "and "), "Paris is nice")
+        XCTAssertEqual(DictatedText.joined("I think so", after: "and "), "I think so")
+        XCTAssertEqual(DictatedText.joined("THE END", after: "and "), "THE END")
+        XCTAssertEqual(DictatedText.joined("Die Katze", after: "und ", language: "de"), "Die Katze")
+        // A line break has nothing in front of it.
+        XCTAssertEqual(DictatedText.joined("\nNext", after: "word"), "\nNext")
+    }
+
+    func testAPauseIsWorthReading() {
+        var pace = DictationPace()
+        for _ in 0..<10 { XCTAssertFalse(pace.add(power: 0.1, seconds: 0.1)) }
+        XCTAssertEqual(pace.spoken, 1, accuracy: 0.001)
+        XCTAssertFalse(pace.add(power: 0.0005, seconds: 0.1))
+        XCTAssertFalse(pace.add(power: 0.0005, seconds: 0.1))
+        XCTAssertTrue(pace.add(power: 0.0005, seconds: 0.1))
+        XCTAssertTrue(pace.isBehind)
+        pace.willRead()
+        // Nothing new was said since.
+        XCTAssertFalse(pace.add(power: 0.0005, seconds: 0.1))
+        XCTAssertFalse(pace.isBehind)
+        XCTAssertFalse(pace.add(power: 0.1, seconds: 0.1))
+        for _ in 0..<2 { XCTAssertFalse(pace.add(power: 0.0005, seconds: 0.1)) }
+        XCTAssertTrue(pace.add(power: 0.0005, seconds: 0.1))
+        // A cough isn't speech yet.
+        var short = DictationPace()
+        XCTAssertFalse(short.add(power: 0.1, seconds: 0.1))
+        for _ in 0..<5 { XCTAssertFalse(short.add(power: 0.0005, seconds: 0.1)) }
+    }
+
+    func testFinishedSentencesAreNotReadAgain() {
+        typealias Word = CallHearing.Word
+        // For the recognizer a word lasts until the next one, so the breaths come from how loud it was.
+        let heard = [Word("One", 0.2, 0.6), Word("two.", 0.6, 1.6), Word("Three", 1.6, 5), Word("four,", 5, 6), Word("five.", 6, 7.1), Word("Six", 7.1, 10.2), Word("seven.", 10.2, 10.8)]
+        let breaths = [0.9...1.5, 5.3...5.9, 6.4...7.0]
+        // After the last sentence with a breath behind it, and never after the last word.
+        XCTAssertEqual(DictationPace.seam(in: heard, from: 0, breaths: breaths)?.count, 5)
+        XCTAssertEqual(DictationPace.seam(in: heard, from: 0, breaths: breaths)?.at ?? 0, 6.7, accuracy: 0.001)
+        XCTAssertEqual(DictationPace.seam(in: heard, from: 0, breaths: [0.9...1.5, 5.3...5.9])?.count, 2)
+        // Too short to be worth it, said without a breath, or a breath without a sentence before it.
+        XCTAssertNil(DictationPace.seam(in: Array(heard.dropLast(2)), from: 0, breaths: breaths))
+        XCTAssertNil(DictationPace.seam(in: heard, from: 1.3, breaths: breaths))
+        XCTAssertNil(DictationPace.seam(in: heard, from: 0, breaths: []))
+        XCTAssertNil(DictationPace.seam(in: heard, from: 0, breaths: [5.3...5.9, 10.9...11.5]))
+        XCTAssertNil(DictationPace.seam(in: [], from: 0, breaths: breaths))
+        // Something was said in the breath, only quietly: it mustn't fall between the two parts.
+        XCTAssertNil(DictationPace.seam(in: [Word("One.", 0, 2), Word("Two", 2, 4), Word("three", 4, 11)], from: 0, breaths: [1...4]))
+        // So much follows the last breath that cutting there saves nothing.
+        XCTAssertNil(DictationPace.seam(in: [Word("One.", 0, 2), Word("Two", 2, 20)], from: 0, breaths: [1...2]))
+
+        // Two sentences and the start of a third, with a second of silence after each.
+        var pace = DictationPace()
+        func hear(_ seconds: Double, power: Float) { for _ in 0..<Int(seconds * 10) { _ = pace.add(power: power, seconds: 0.1) } }
+        for _ in 0..<2 { hear(5, power: 0.1); hear(1, power: 0.0005) }
+        hear(2, power: 0.1)
+        let first = [Word("One", 0, 2), Word("two.", 2, 6), Word("Three", 6, 9), Word("four.", 9, 12), Word("Five", 12, 14)]
+        pace.settle(first, from: 0)
+        XCTAssertEqual(pace.settled, "One two. Three four.")
+        XCTAssertEqual(pace.from, 11.5, accuracy: 0.001)
+        // An answer to an older question changes nothing.
+        pace.settle(first, from: 0)
+        XCTAssertEqual(pace.settled, "One two. Three four.")
+        XCTAssertEqual(pace.from, 11.5, accuracy: 0.001)
+        // And what's left is too short to cut again.
+        pace.settle([Word("Five", 12, 14)], from: pace.from)
+        XCTAssertEqual(pace.settled, "One two. Three four.")
     }
 
     func testKeyHasToComeUpAfterEscape() {

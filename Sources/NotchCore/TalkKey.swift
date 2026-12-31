@@ -93,7 +93,7 @@ public enum DictatedText {
     /// Only English is known well enough to take words out of.
     public static func tidy(_ text: String, language: String = "en", names: [String] = []) -> String {
         var words = text.split(whereSeparator: \.isWhitespace).map(String.init)
-        if language == "en" { words = withoutRepeats(corrected(withoutFillers(words))) }
+        if language == "en" { words = withList(withMarks(withoutRepeats(corrected(withoutFillers(words))))) }
         words = named(words, names)
         let tidy = withoutLoneStop(language == "en" ? withLines(words) : words.joined(separator: " "))
         // Someone who only said "um" gets that.
@@ -288,6 +288,51 @@ public enum DictatedText {
         return result
     }
 
+    /// "Is it ready question mark" is "Is it ready?", and so with "exclamation mark" and "full stop", where a clause ends on them.
+    /// "Put a question mark there" and "come to a full stop." are about the marks. "Period" and "comma" are always words.
+    static func withMarks(_ words: [String]) -> [String] {
+        var result: [String] = [], index = 0, begins = false
+        while index < words.count {
+            let pair = words[index...].prefix(2).map { plain(parts($0).word) }
+            if let last = result.last, parts(last).mark.isEmpty, !["a", "an", "the", "this", "that", "one", "another", "no"].contains(plain(last)), parts(words[index]).mark.isEmpty,
+               let mark = [["question", "mark"]: "?", ["exclamation", "mark"]: "!", ["exclamation", "point"]: "!", ["full", "stop"]: "."][pair],
+               index + 2 == words.count || !parts(words[index + 1]).mark.isEmpty {
+                result[result.count - 1] += mark
+                (index, begins) = (index + 2, true)
+                continue
+            }
+            result.append(begins ? capitalized(words[index]) : words[index])
+            (index, begins) = (index + 1, false)
+        }
+        return result
+    }
+
+    /// "First, bread. Second, milk. Third, eggs." is a list of three lines, and so is what the recognizer already numbered. Only from three on, in order, each with something to it.
+    /// "The first one was good, the second one bad" and "One, two, three, go!" are sentences.
+    static func withList(_ words: [String]) -> [String] {
+        let places = [["first", "firstly", "1st", "one"], ["second", "secondly", "2nd", "two"], ["third", "thirdly", "3rd", "three"], ["fourth", "fourthly", "4th", "four"], ["fifth", "5th", "five"],
+                      ["sixth", "6th", "six"], ["seventh", "7th", "seven"], ["eighth", "8th", "eight"], ["ninth", "9th", "nine"], ["tenth", "10th", "ten"]]
+        var found: [Int] = []
+        for (index, word) in words.enumerated() where found.count < places.count && index + 1 < words.count && index > (found.last ?? -2) + 1 {
+            let (said, mark) = parts(word), begins = endsSentence(index > 0 ? words[index - 1] : nil), follows = index > 0 && !parts(words[index - 1]).mark.isEmpty
+            if word == "\(found.count + 1)." {
+                if begins || follows { found.append(index) }
+            } else if let which = places[found.count].firstIndex(of: plain(said)) {
+                // With its own comma after a pause. At the start of a sentence "First we" will do, but "One day" won't.
+                if (begins || follows) && (mark == "," || mark == ":") || begins && mark.isEmpty && which < places[found.count].count - 1 { found.append(index) }
+            }
+        }
+        guard found.count >= 3 else { return words }
+        var result = words
+        for (number, index) in found.enumerated() {
+            result[index] = (index == 0 ? "" : "\n") + "\(number + 1)."
+            result[index + 1] = capitalized(result[index + 1])
+            // What was heard as one long sentence ends before each item.
+            if index > 0, !endsSentence(result[index - 1]) { result[index - 1] = parts(result[index - 1]).word + "." }
+        }
+        return result
+    }
+
     /// "New line." and "New paragraph.", said as sentences of their own, are line breaks. In "add a new line" they're words.
     static func withLines(_ words: [String]) -> String {
         var text = "", index = 0
@@ -299,7 +344,7 @@ public enum DictatedText {
                 text += breaks
                 index += 2
             } else {
-                text += (text.isEmpty || text.hasSuffix("\n") ? "" : " ") + word
+                text += (text.isEmpty || text.hasSuffix("\n") || word.hasPrefix("\n") ? "" : " ") + word
                 index += 1
             }
         }
@@ -351,6 +396,13 @@ public enum DictatedText {
     /// A word or two aren't a sentence: "Sounds good", as it would be typed into a search field or a chat.
     static func withoutLoneStop(_ text: String) -> String {
         guard text.hasSuffix("."), text.split(whereSeparator: \.isWhitespace).count <= 2, !text.dropLast().contains(where: ".?!".contains) else { return text }
+        return String(text.dropLast())
+    }
+
+    /// A message of a sentence or two is sent without its last full stop. A question mark stays, and so does everything in longer ones.
+    public static func asMessage(_ text: String) -> String {
+        guard text.hasSuffix("."), !text.hasSuffix(".."), !text.contains(where: \.isNewline),
+              text.split(whereSeparator: \.isWhitespace).filter({ $0.last.map(".?!".contains) == true }).count <= 2 else { return text }
         return String(text.dropLast())
     }
 

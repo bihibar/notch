@@ -290,7 +290,7 @@ public enum Everyday: Equatable, Sendable {
             if index > 0, (whole.count - index) % 3 == 0 { grouped.append(",") }
             grouped.append(digit)
         }
-        let number = (amount < 0 && digits.contains { $0 != "0" && $0 != "." } ? "-" : "") + grouped + digits.dropFirst(whole.count)
+        let number = (amount < 0 && digits.contains { $0 != "0" && $0 != "." } ? "-" : "") + grouped + String(digits.dropFirst(whole.count))
         return sign.isEmpty ? number : sign.count == 1 && sign.first?.isLetter == false ? sign + number : "\(sign) \(number)"
     }
 

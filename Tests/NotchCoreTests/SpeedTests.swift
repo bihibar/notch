@@ -133,7 +133,7 @@ final class ReadingWhileItArrivesTests: XCTestCase {
         XCTAssertEqual(lines.add(Data("\n".utf8)), [Data()])
     }
 
-    @MainActor func testTextWithoutLetters() {
+    @MainActor func testTextWithoutLetters() async {
         XCTAssertTrue(MessageFlow.holds("Hello, there", "hello there"))
         XCTAssertTrue(MessageFlow.holds(" 👍 ", "👍"))
         XCTAssertFalse(MessageFlow.holds("", "👍"))

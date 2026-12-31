@@ -283,11 +283,14 @@ public enum Everyday: Equatable, Sendable {
     /// As much money, written the way it was: "$24.50", "NPR 300".
     public static func write(_ amount: Double, _ sign: String) -> String {
         let isWhole = abs(amount - amount.rounded()) < 0.005
-        let formatter = NumberFormatter()
-        formatter.locale = Locale(identifier: "en_US")
-        formatter.numberStyle = .decimal
-        (formatter.minimumFractionDigits, formatter.maximumFractionDigits) = isWhole ? (0, 0) : (2, 2)
-        let number = formatter.string(from: NSNumber(value: amount)) ?? "\(amount)"
+        // By hand, because Linux's formatter keeps more digits than it's told to.
+        let digits = String(format: isWhole ? "%.0f" : "%.2f", abs(amount)), whole = digits.prefix { $0 != "." }
+        var grouped = ""
+        for (index, digit) in whole.enumerated() {
+            if index > 0, (whole.count - index) % 3 == 0 { grouped.append(",") }
+            grouped.append(digit)
+        }
+        let number = (amount < 0 && digits.contains { $0 != "0" && $0 != "." } ? "-" : "") + grouped + digits.dropFirst(whole.count)
         return sign.isEmpty ? number : sign.count == 1 && sign.first?.isLetter == false ? sign + number : "\(sign) \(number)"
     }
 

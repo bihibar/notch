@@ -39,6 +39,7 @@ final class EverydayTests: XCTestCase {
         XCTAssertEqual(Everyday.write(bill.each, bill.sign), "Rs 1,980")
         XCTAssertEqual(Everyday.write(28.8, "$"), "$28.80")
         XCTAssertEqual(Everyday.write(12, "NPR"), "NPR 12")
+        for (amount, text) in [(0, "0"), (999.999, "1,000"), (1234567.891, "1,234,567.89"), (100_000, "100,000"), (-1500.5, "-1,500.50"), (-0.001, "0"), (0.5, "0.50")] { XCTAssertEqual(Everyday.write(amount, ""), text) }
         XCTAssertEqual(only("budget: Food | $320 | $400"), .budget([.init(name: "Food", sign: "$", spent: 320, limit: 400)]))
         XCTAssertNil(Everyday.money("4 people"))
         XCTAssertEqual(Everyday.money("96 €")?.amount, 96)

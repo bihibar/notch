@@ -26,6 +26,7 @@ struct AskView: View {
                     .font(.callout)
                     .symbolRenderingMode(.multicolor)
                     .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, PanelColumns.inset)
             }
             if let confirmation = assistant.confirmation { ConfirmationCard(confirmation: confirmation, answer: assistant.resolve) }
             // Not while it's still answering: leaving then would lose the reply.

@@ -37,8 +37,7 @@ struct CallPage: View {
     @State private var follows = true
 
     private var header: some View {
-        HStack(spacing: 8) {
-            CircleButton("Back", symbol: "chevron.left") { model.page = .home }
+        BackRow(back: { model.page = .home }) {
             switch calls.phase {
             case .transcribing(let app, let since):
                 Text(app).font(.headline).lineLimit(1)

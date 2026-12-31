@@ -15,7 +15,7 @@ struct MediaRow: View {
                     } else { MediaArt(image: row.art, side: 26, radius: 6) }
                 } trailing: {
                     // macOS lets only one of several be controlled, so the others say how they are and lead to where they play.
-                    if row.player == nil { if row.isPlaying { SoundBars().frame(width: 14).accessibilityLabel("Playing") } else { Text("Paused").font(.callout).foregroundStyle(.secondary) } }
+                    if row.player == nil { Melting(row.isPlaying, alignment: .trailing) { if row.isPlaying { SoundBars().frame(width: 14).accessibilityLabel("Playing") } else { Text("Paused").font(.callout).foregroundStyle(.secondary) } } }
                 }
             }
             .buttonStyle(ListButton())
@@ -31,7 +31,7 @@ struct MediaRow: View {
 
     private func button(_ title: String, _ symbol: String, _ action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            Image(systemName: symbol).font(.system(size: 15)).frame(width: 32, height: 32).contentShape(Rectangle())
+            MeltingSymbol(symbol).font(.system(size: 15)).frame(width: 32, height: 32).contentShape(Rectangle())
         }
         .buttonStyle(MediaButton())
         .accessibilityLabel(title)
@@ -78,7 +78,7 @@ struct MediaArt: View {
     let radius: CGFloat
 
     var body: some View {
-        Group {
+        Melting(image.map(ObjectIdentifier.init), scale: 1) {
             if let image { Image(nsImage: image).resizable().interpolation(.high).scaledToFill() }
             else { Color.white.opacity(0.12).overlay(Image(systemName: "music.note").font(.system(size: side * 0.4)).foregroundStyle(.secondary)) }
         }

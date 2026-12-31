@@ -66,6 +66,7 @@ private struct NoteRow: View {
     let model: AppModel
     let calls: CallsModel
     @State private var isHovered = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         Button { model.note = note } label: {
@@ -73,7 +74,7 @@ private struct NoteRow: View {
                 Text(note.title).font(.body.weight(.medium)).lineLimit(1)
                 Spacer()
                 if let date = note.date {
-                    Text(date.formatted(date: .omitted, time: .shortened)).font(.callout).monospacedDigit().foregroundStyle(.secondary).opacity(isHovered ? 0 : 1)
+                    Text(date.formatted(date: .omitted, time: .shortened)).font(.callout).monospacedDigit().foregroundStyle(.secondary).blur(radius: isHovered && !reduceMotion ? 5 : 0).opacity(isHovered ? 0 : 1)
                 }
             }
             .frame(minHeight: 26)
@@ -81,8 +82,9 @@ private struct NoteRow: View {
         .buttonStyle(RowButton())
         // Takes the place of the time under the pointer.
         .overlay(alignment: .trailing) {
-            if isHovered { CircleButton("Move to Trash", symbol: "trash") { calls.remove(note) } }
+            if isHovered { CircleButton("Move to Trash", symbol: "trash") { calls.remove(note) }.transition(Melt()) }
         }
+        .animation(Melt.pace, value: isHovered)
         .onHover { isHovered = $0 }
         .accessibilityAction(named: "Move to Trash") { calls.remove(note) }
     }

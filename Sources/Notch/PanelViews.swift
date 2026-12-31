@@ -97,13 +97,16 @@ struct AgentRow: View {
         ListRow(title: session.name, detail: session.label) {
             if let path = session.place?.path { Image(nsImage: AppIcon.image(path)).resizable().interpolation(.high).accessibilityHidden(true) } else { RowSymbol(name: "terminal") }
         } trailing: {
-            HStack(spacing: 6) {
-                if session.state == .working {
-                    ShimmerText(session.stateName, font: .preferredFont(forTextStyle: .callout))
-                } else {
-                    Text(session.stateName).font(.callout).foregroundStyle(session.state == .needsYou ? AnyShapeStyle(.orange) : AnyShapeStyle(.secondary))
-                    if session.state != .idle { StateIcon(state: session.state).frame(width: 14).accessibilityHidden(true) }
+            Melting(session.state, alignment: .trailing, scale: 1) {
+                HStack(spacing: 6) {
+                    if session.state == .working {
+                        ShimmerText(session.stateName, font: .preferredFont(forTextStyle: .callout))
+                    } else {
+                        Text(session.stateName).font(.callout).foregroundStyle(session.state == .needsYou ? AnyShapeStyle(.orange) : AnyShapeStyle(.secondary))
+                        if session.state != .idle { StateIcon(state: session.state).frame(width: 14).accessibilityHidden(true) }
+                    }
                 }
+                .frame(height: PanelColumns.picture)
             }
         }
         .accessibilityElement(children: .combine)
@@ -227,7 +230,7 @@ struct WideButton: View {
             isDone = done != nil
             action()
         } label: {
-            Text(isDone ? done ?? title : title).font(.body.weight(.semibold)).lineLimit(1).frame(maxWidth: .infinity).frame(height: 34)
+            Melting(isDone, scale: 1) { Text(isDone ? done ?? title : title) }.font(.body.weight(.semibold)).lineLimit(1).frame(maxWidth: .infinity).frame(height: 34)
                 .foregroundStyle(isMain ? .black : .white).background(.white.opacity(isMain ? 0.94 : 0.14), in: Capsule()).contentShape(Capsule())
         }
         .buttonStyle(PressedButton())
@@ -283,7 +286,7 @@ private struct AppChoiceRow: View {
             if let path = app.path { Image(nsImage: AppIcon.image(path)).resizable().interpolation(.high).frame(width: 20, height: 20).accessibilityHidden(true) }
             Text(app.name).lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
             Button { model.pin(app) } label: {
-                Image(systemName: isPinned ? "pin.fill" : "pin").font(.system(size: 12, weight: .medium)).foregroundStyle(isPinned ? .primary : .tertiary)
+                Melting(isPinned) { Image(systemName: isPinned ? "pin.fill" : "pin").font(.system(size: 12, weight: .medium)).foregroundStyle(isPinned ? .primary : .tertiary) }
                     .frame(width: 24, height: 24).contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -320,6 +323,7 @@ struct LinkButton: View {
 struct CopyButton: View {
     let copy: () -> Void
     @State private var copied = 0
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         Button {
@@ -328,11 +332,11 @@ struct CopyButton: View {
         } label: {
             // As wide as the longer of the two, so nothing beside it moves.
             ZStack {
-                Text("Copied").foregroundStyle(.green).opacity(copied > 0 ? 1 : 0)
-                Text("Copy").opacity(copied > 0 ? 0 : 1)
+                Text("Copied").foregroundStyle(.green).blur(radius: copied > 0 || reduceMotion ? 0 : 4).opacity(copied > 0 ? 1 : 0)
+                Text("Copy").blur(radius: copied > 0 && !reduceMotion ? 4 : 0).opacity(copied > 0 ? 0 : 1)
             }
         }
-        .animation(.easeOut(duration: 0.15), value: copied > 0)
+        .animation(Melt.pace, value: copied > 0)
         .accessibilityLabel(copied > 0 ? "Copied" : "Copy")
         .task(id: copied) {
             guard copied > 0 else { return }
@@ -356,43 +360,55 @@ private struct CallSection: View {
     let showLive: () -> Void
     let read: (CallsModel.Note) -> Void
 
+    private var kind: String {
+        switch calls.phase {
+        case .none: return ""
+        case .detected: return "detected"
+        case .transcribing: return "transcribing"
+        case .writing: return "writing"
+        }
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            switch calls.phase {
-            case .none: EmptyView()
-            case .detected(let app):
-                ListRow(title: "\(app) call", detail: calls.isAsking ? "Tell the others first" : "Not transcribed") { RowSymbol(name: "phone.fill", color: .green) } trailing: {
-                    HStack(spacing: 8) {
-                        if calls.isAsking { Button("Not now") { calls.decline() } }
-                        Button("Transcribe") { calls.transcribe() }.prominentGlassButton()
+            // At once when it goes away, so what comes after it moves up only once.
+            Melting(kind, isAnimated: !kind.isEmpty, scale: 1) {
+                switch calls.phase {
+                case .none: EmptyView()
+                case .detected(let app):
+                    ListRow(title: "\(app) call", detail: calls.isAsking ? "Tell the others first" : "Not transcribed") { RowSymbol(name: "phone.fill", color: .green) } trailing: {
+                        HStack(spacing: 8) {
+                            if calls.isAsking { Button("Not now") { calls.decline() } }
+                            Button("Transcribe") { calls.transcribe() }.prominentGlassButton()
+                        }
+                        .modifier(RowButtons())
                     }
-                    .modifier(RowButtons())
-                }
-            case .transcribing(let app, let since):
-                HStack(spacing: 0) {
-                    Button(action: showLive) {
-                        ListRow(title: "\(app) call", detail: "Transcribing") { RowSymbol(name: "record.circle", color: .red) } trailing: {
-                            TimelineView(.periodic(from: since, by: 1)) { context in
-                                Text(Format.elapsed(context.date.timeIntervalSince(since))).font(.callout).monospacedDigit().foregroundStyle(.secondary)
+                case .transcribing(let app, let since):
+                    HStack(spacing: 0) {
+                        Button(action: showLive) {
+                            ListRow(title: "\(app) call", detail: "Transcribing") { RowSymbol(name: "record.circle", color: .red) } trailing: {
+                                TimelineView(.periodic(from: since, by: 1)) { context in
+                                    Text(Format.elapsed(context.date.timeIntervalSince(since))).font(.callout).monospacedDigit().foregroundStyle(.secondary)
+                                }
                             }
                         }
+                        .buttonStyle(ListButton())
+                        .help("Show the transcript")
+                        Button("Stop") { calls.stop() }.padding(.trailing, PanelColumns.button)
                     }
-                    .buttonStyle(ListButton())
-                    .help("Show the transcript")
-                    Button("Stop") { calls.stop() }.padding(.trailing, PanelColumns.button)
-                }
-            case .writing:
-                HStack(spacing: PanelColumns.gap) {
-                    StepRing(step: calls.step).frame(width: 16, height: 16).frame(width: PanelColumns.picture, height: PanelColumns.picture)
-                    VStack(alignment: .leading, spacing: 1) {
-                        ShimmerText(calls.step.label).id(calls.step)
-                        Text(calls.step == .saving ? "The transcript is next" : "The transcript is ready").font(.subheadline).foregroundStyle(.secondary)
+                case .writing:
+                    HStack(spacing: PanelColumns.gap) {
+                        StepRing(step: calls.step).frame(width: 16, height: 16).frame(width: PanelColumns.picture, height: PanelColumns.picture)
+                        VStack(alignment: .leading, spacing: 1) {
+                            ShimmerText(calls.step.label).id(calls.step)
+                            Text(calls.step == .saving ? "The transcript is next" : "The transcript is ready").font(.subheadline).foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        if calls.step != .saving, let note = calls.notes.first { Button("Read") { read(note) }.modifier(RowButtons()) }
                     }
-                    Spacer()
-                    if calls.step != .saving, let note = calls.notes.first { Button("Read") { read(note) }.modifier(RowButtons()) }
+                    .padding(.horizontal, PanelColumns.inset)
+                    .frame(height: PanelColumns.row)
                 }
-                .padding(.horizontal, PanelColumns.inset)
-                .frame(height: PanelColumns.row)
             }
             if let problem = calls.problem { Problem(text: problem) }
             if let note = calls.latest {
@@ -462,7 +478,7 @@ struct ConductorPage: View {
                         HStack(spacing: 6) {
                             Button { openRepo = isOpen ? nil : group.repo } label: {
                                 HStack(spacing: 8) {
-                                    Image(systemName: "chevron.right").font(.caption.weight(.semibold)).rotationEffect(.degrees(isOpen ? 90 : 0))
+                                    Image(systemName: "chevron.right").font(.caption.weight(.semibold)).rotationEffect(.degrees(isOpen ? 90 : 0)).animation(Melt.pace, value: isOpen)
                                         .foregroundStyle(.secondary).frame(width: 12)
                                     Text(group.repo).font(.body.weight(.medium)).lineLimit(1)
                                     Spacer()
@@ -767,7 +783,11 @@ struct SettingsPage: View {
         }
     }
 
-    @ViewBuilder private func control(_ ai: AI) -> some View {
+    private func control(_ ai: AI) -> some View {
+        Melting("\(model.ai.states[ai].map { "\($0)" } ?? "") \(model.ai.chosen == ai)", alignment: .trailing, scale: 1) { choice(ai) }
+    }
+
+    @ViewBuilder private func choice(_ ai: AI) -> some View {
         switch model.ai.states[ai] {
         case nil: ProgressView().controlSize(.small)
         case .missing: Button("Get") { NSWorkspace.shared.open(ai.download) }.accessibilityLabel("Get \(ai.programName)")

@@ -134,7 +134,7 @@ private struct VoiceView: View {
                         .padding(.horizontal, PanelColumns.inset)
                 }
                 // Goes away once everything is there, and the answer moves up into its place.
-                if let status = assistant.status { StatusLine(text: status).transition(.opacity) }
+                if let status = assistant.status { StatusLine(text: status).transition(Melt(scale: 1)) }
                 if !assistant.drawing.pieces.isEmpty {
                     FittedHeight(limit: Self.room) {
                         ScrollView { DrawingView(drawing: assistant.drawing, pick: assistant.pick) }.scrollBounceBehavior(.basedOnSize).scrollIndicators(.never).scrollClipDisabled()
@@ -294,11 +294,10 @@ private struct Composer: View {
                     .focused($isFocused)
                     .onSubmit { assistant.send() }
                     .padding(.horizontal, 4)
-                if canSend && !isBusy {
-                    CircleButton("Send", symbol: "arrow.up", isProminent: true) { assistant.send() }
-                } else {
-                    CircleButton("Speak", symbol: "mic.fill") { assistant.talk() }.disabled(isBusy)
-                }
+                // One button, so the microphone turns into the arrow.
+                let sends = canSend && !isBusy
+                CircleButton(sends ? "Send" : "Speak", symbol: sends ? "arrow.up" : "mic.fill", isProminent: sends) { if sends { assistant.send() } else { assistant.talk() } }
+                    .disabled(isBusy)
             }
             .padding(5)
             .glassSurface(RoundedRectangle(cornerRadius: 20, style: .continuous))
@@ -378,12 +377,15 @@ struct CircleButton: View {
 
     var body: some View {
         Button(action: action) {
-            Image(systemName: symbol, variableValue: value)
-                .font(.system(size: size * 0.43, weight: .semibold))
-                .foregroundStyle(isProminent ? .black : .white)
+            Melting(symbol) {
+                Image(systemName: symbol, variableValue: value)
+                    .font(.system(size: size * 0.43, weight: .semibold))
+                    .foregroundStyle(isProminent ? .black : .white)
+            }
                 .frame(width: size, height: size)
                 .glassSurface(Circle(), tint: tint ?? (isProminent ? .white.opacity(0.92) : isHovered ? .white.opacity(0.2) : nil), isInteractive: true)
                 .contentShape(Circle())
+                .animation(Melt.pace, value: isProminent)
         }
         .buttonStyle(.plain)
         .onHover { isHovered = $0 }

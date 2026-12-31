@@ -164,11 +164,11 @@ struct WingView: View {
     let side: Side
 
     var body: some View {
-        Group {
+        Melting(kind) {
             switch (model.bar, side) {
             case (.agents(let state, let count, _), .left):
                 HStack(spacing: 5) {
-                    StateIcon(state: state)
+                    Melting(state) { StateIcon(state: state) }
                     Text("\(count)").foregroundStyle(.secondary).accessibilityLabel("\(count) active agents")
                 }
             case (.agents(_, _, let beside), .right):
@@ -210,6 +210,25 @@ struct WingView: View {
         .font(.callout.weight(.medium))
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .environment(\.colorScheme, .dark)
+    }
+
+    /// Changes when something else is shown, not when a number does.
+    private var kind: String {
+        switch (model.bar, side) {
+        case (nil, _): return ""
+        case (.agents(_, _, let beside), .right): return "agents \(beside)"
+        case (.agents, .left): return "agents"
+        case (.timer, _): return "timer"
+        case (.dictation(let phase), .left): return phase == .writing || phase == .failed ? "dictation \(phase)" : "dictation"
+        case (.dictation(let phase), .right): return phase == .failed ? "" : "waves"
+        case (.call(let since), .left): return since == nil ? "call" : "transcribing"
+        case (.call(let since), .right): return since == nil ? "" : "call waves"
+        case (.callProblem, .left): return "problem"
+        case (.callProblem, .right): return ""
+        case (.callNotes, _): return "notes"
+        case (.callReady, _): return "ready"
+        case (.media, _): return "media"
+        }
     }
 }
 

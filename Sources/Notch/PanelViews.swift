@@ -8,6 +8,12 @@ enum PanelColumns {
     /// From the field's edge to the middle of the microphone, and to the middle of a symbol on the left.
     static let symbol: CGFloat = 19
     static let picture: CGFloat = 26
+    /// Between a picture and the words beside it.
+    static let gap: CGFloat = 10
+    /// Where those words start.
+    static let text = inset + picture + gap
+    /// As tall as a line of the front page.
+    static let row: CGFloat = 44
     /// Buttons reach as far as the microphone's circle.
     static let button: CGFloat = 5
 }
@@ -20,7 +26,7 @@ struct ListRow<Picture: View, Trailing: View>: View {
     @ViewBuilder let trailing: () -> Trailing
 
     var body: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: PanelColumns.gap) {
             picture().frame(width: PanelColumns.picture, height: PanelColumns.picture)
             VStack(alignment: .leading, spacing: 1) {
                 Text(title).font(.body.weight(.medium))
@@ -32,7 +38,7 @@ struct ListRow<Picture: View, Trailing: View>: View {
             trailing().fixedSize()
         }
         .padding(.horizontal, PanelColumns.inset)
-        .frame(height: 44)
+        .frame(height: PanelColumns.row)
         .contentShape(Rectangle())
     }
 }
@@ -156,7 +162,7 @@ struct HomeView: View {
             Button { withAnimation(.smooth(duration: 0.25)) { model.showsMore.toggle() } } label: {
                 Text(model.showsMore ? "Show less" : "\(hidden) more").font(.callout).foregroundStyle(.secondary)
                     // Under the names.
-                    .padding(.leading, PanelColumns.inset + PanelColumns.picture + 10)
+                    .padding(.leading, PanelColumns.text)
                     .frame(maxWidth: .infinity, minHeight: 32, alignment: .leading)
             }
             .buttonStyle(ListButton())
@@ -374,7 +380,7 @@ private struct CallSection: View {
                     Button("Stop") { calls.stop() }.padding(.trailing, PanelColumns.button)
                 }
             case .writing:
-                HStack(spacing: 10) {
+                HStack(spacing: PanelColumns.gap) {
                     StepRing(step: calls.step).frame(width: 16, height: 16).frame(width: PanelColumns.picture, height: PanelColumns.picture)
                     VStack(alignment: .leading, spacing: 1) {
                         ShimmerText(calls.step.label).id(calls.step)
@@ -384,7 +390,7 @@ private struct CallSection: View {
                     if calls.step != .saving, let note = calls.notes.first { Button("Read") { read(note) }.modifier(RowButtons()) }
                 }
                 .padding(.horizontal, PanelColumns.inset)
-                .frame(height: 44)
+                .frame(height: PanelColumns.row)
             }
             if let problem = calls.problem { Problem(text: problem) }
             if let note = calls.latest {
@@ -801,8 +807,7 @@ struct PageHeader<Actions: View>: View {
     @ViewBuilder var actions: () -> Actions
 
     var body: some View {
-        HStack(spacing: 8) {
-            CircleButton("Back", symbol: "chevron.left", action: back)
+        BackRow(back: back) {
             VStack(alignment: .leading, spacing: 1) {
                 Text(title).font(.headline).help(title).accessibilityAddTraits(.isHeader)
                 if let subtitle, !subtitle.isEmpty { Text(subtitle).font(.subheadline).foregroundStyle(.secondary) }
@@ -811,9 +816,24 @@ struct PageHeader<Actions: View>: View {
             Spacer(minLength: 8)
             actions()
         }
-        // Round buttons are centered over the symbols below them.
+    }
+}
+
+/// The top of a page, laid out like a line of the front page: a name is where it was in the line that led here.
+struct BackRow<Content: View>: View {
+    let back: () -> Void
+    @ViewBuilder var content: () -> Content
+
+    var body: some View {
+        HStack(spacing: PanelColumns.gap) {
+            // Round buttons are centered over the symbols below them, so this one is left of where a picture would be.
+            CircleButton("Back", symbol: "chevron.left", action: back).frame(width: PanelColumns.text - PanelColumns.gap - PanelColumns.button, alignment: .leading)
+            HStack(spacing: 8, content: content)
+        }
         .padding(.horizontal, PanelColumns.button)
-        .frame(minHeight: 28)
+        .frame(minHeight: PanelColumns.row)
+        // A line has air above and below it. Below this one the page's own spacing is enough, as if it were no taller than its buttons.
+        .padding(.bottom, (28 - PanelColumns.row) / 2)
     }
 }
 

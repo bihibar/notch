@@ -478,6 +478,21 @@ enum TextInsertion {
             AXUIElementSetMessagingTimeout(field, 0.3)
             self.field = field
         }
+
+        /// Whether the cursor is still where it was. Browsers may hand out another element for the same field, which is then of the same kind and in the same place.
+        nonisolated func isSame(as other: Target) -> Bool {
+            guard app == other.app else { return false }
+            guard let field, let theirs = other.field, !CFEqual(field, theirs) else { return true }
+            func about(_ element: AXUIElement) -> [CFTypeRef]? {
+                let all = [kAXRoleAttribute, kAXPositionAttribute, kAXSizeAttribute].compactMap { name -> CFTypeRef? in
+                    var value: CFTypeRef?
+                    return AXUIElementCopyAttributeValue(element, name as CFString, &value) == .success ? value : nil
+                }
+                return all.count == 3 ? all : nil
+            }
+            guard let mine = about(field), let others = about(theirs) else { return false }
+            return zip(mine, others).allSatisfy { CFEqual($0, $1) }
+        }
     }
 
     /// Browsers and apps made like them only say what's selected once they're asked to. That takes them a moment.
@@ -505,13 +520,15 @@ enum TextInsertion {
 
     /// `then` is where the cursor was when the user stopped talking.
     static func insert(_ text: String, language: String, into then: Target) async -> Bool {
-        let front = NSWorkspace.shared.frontmostApplication?.processIdentifier
-        let (now, place, before) = await Task.detached { () -> (Target, Place, String?) in
+        let app = NSWorkspace.shared.frontmostApplication, front = app?.processIdentifier
+        // A line break in a terminal would run what was said.
+        let text = AppRules.isTerminal(app?.bundleIdentifier ?? "") ? DictatedText.clean(text) : text
+        let (isSame, now, place, before) = await Task.detached { () -> (Bool, Target, Place, String?) in
             let now = Target(in: front)
-            return (now, now.field.map(kind) ?? .unknown, now.field.flatMap(Self.before))
+            return (now.isSame(as: then), now, now.field.map(kind) ?? .unknown, now.field.flatMap(Self.before))
         }.value
         // The user has gone elsewhere since. The words are kept rather than typed into the wrong place.
-        guard now.app == then.app, then.field == nil || now.field == nil || CFEqual(then.field, now.field) else { return false }
+        guard isSame else { return false }
         if case .nowhere = place { return false }
         let field = now.field
         let board = NSPasteboard.general

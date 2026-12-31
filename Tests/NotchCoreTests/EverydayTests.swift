@@ -96,3 +96,43 @@ final class EverydayTests: XCTestCase {
         XCTAssertNil(Currency.address("../"))
     }
 }
+
+final class TerminalTests: XCTestCase {
+    func testTerminals() {
+        for one in ["com.apple.Terminal", "com.mitchellh.ghostty", "dev.warp.Warp-Stable"] {
+            XCTAssertTrue(AppRules.isTerminal(one))
+            XCTAssertTrue(AppRules.isOffLimits(one))
+        }
+        XCTAssertFalse(AppRules.isTerminal("com.apple.Notes"))
+        XCTAssertTrue(AppRules.isOffLimits("com.apple.keychainaccess"))
+        XCTAssertEqual(DictatedText.clean("rm this\nthat"), "rm this that")
+    }
+}
+
+/// As the recognizer writes it, which likes to end a sentence where someone changes their mind.
+final class CorrectionTests: XCTestCase {
+    func testHeardAsSentences() {
+        for (heard, meant) in [
+            ("Um, please send the notes to Ana at 5. No, 6.", "Please send the notes to Ana at 6."),
+            ("Let's meet on Monday. No, wait, Tuesday.", "Let's meet on Tuesday."),
+            ("Let's meet on Monday. Sorry, Tuesday.", "Let's meet on Tuesday."),
+            ("Please tell Rowan. I mean, Ana.", "Please tell Ana."),
+            ("Come at 5 p.m., no, 6 p.m. tomorrow.", "Come at 6 p.m. tomorrow."),
+            ("Come at 5 p.m. No, 6 p.m.", "Come at 6 p.m."),
+            ("Come at 5 PM, no, 6.", "Come at 6 PM."),
+            ("Come at 5 p.m., no, 6.", "Come at 6 p.m."),
+            ("Can you send it by 5? No, six.", "Can you send it by six?"),
+            ("Let's meet on Monday. Uh, no, Tuesday at noon.", "Let's meet on Tuesday at noon."),
+            ("Let's meet on Monday. Ah, no, Tuesday at noon.", "Let's meet on Tuesday at noon."),
+            ("Send it to the uh to the design team.", "Send it to the design team."),
+            ("I think, uh, I think we should go.", "I think we should go."),
+            ("The price is $40, no, $45.", "The price is $45."),
+            ("Can we move it to Thursday, actually Wednesday?", "Can we move it to Wednesday?"),
+            ("Can we move it to Thursday? Actually Wednesday?", "Can we move it to Wednesday?"),
+            ("It costs five dollars, no, six dollars.", "It costs six dollars."),
+        ] { XCTAssertEqual(DictatedText.tidy(heard), meant) }
+        for heard in ["I have 5. No, 6 would be too many.", "Is it Sam? No, Dan.", "I went to school. No, to be honest, I didn't.", "We were there in May. Sorry, I forgot to say.", "I met Sam. Sorry, Dan.",
+                      "It is 5 p.m. No, I have no time.", "There are 5 cars. No, 6 people came.", "I like it. No, really.", "That was Monday. No, I was away.", "Ah, I see.", "Oh no, it broke.", "I was free Monday, actually Tuesday works too.", "We left at five, no later.", "Is it 5? No, it isn't.",
+                      "I said no, no way.", "Come Monday. Actually I can't."] { XCTAssertEqual(DictatedText.tidy(heard), heard) }
+    }
+}

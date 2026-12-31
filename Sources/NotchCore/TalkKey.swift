@@ -120,6 +120,8 @@ public enum DictatedText {
             let word = words[index], (sound, mark) = parts(word), isOpen = endsSentence(result.last) || result.last?.hasSuffix(",") == true
             var count = 0
             if ["um", "umm", "uh", "uhh", "uhm", "erm", "er"].contains(sound.lowercased()), sound != "ER" { count = 1 }
+            // "Ah, I see" is meant. "Ah, no, Tuesday" isn't.
+            else if sound.lowercased() == "ah", mark == ",", index + 1 < words.count, ["no", "sorry", "wait"].contains(plain(parts(words[index + 1]).word)) { count = 1 }
             // "It was, like, huge" and "You know, it works". Not "I like it" or "you know what I mean".
             else if sound.lowercased() == "like", mark == ",", result.last?.hasSuffix(",") == true { count = 1 }
             else if sound.lowercased() == "you", mark.isEmpty, isOpen, index + 1 < words.count, words[index + 1].lowercased() == "know," { count = 2 }
@@ -129,6 +131,17 @@ public enum DictatedText {
                 continue
             }
             let end = parts(words[index + count - 1]).mark
+            // "To the, uh, to the design team": what's said again after thinking was a start.
+            let rest = words[(index + count)...]
+            if count == 1, sound.lowercased() != "like", let length = (1...4).reversed().first(where: { length in
+                result.count >= length && rest.count > length && zip(result.suffix(length), rest).allSatisfy { plain(parts($0).word) == plain(parts($1).word) && !parts($0).word.isEmpty }
+                    && !result.suffix(length).contains { endsSentence($0) } && !rest.prefix(length).contains { endsSentence($0) }
+            }) {
+                if result.count == length || endsSentence(result[result.count - length - 1]) { begins = true }
+                result.removeLast(length)
+                (isLast, index) = (true, index + count)
+                continue
+            }
             if endsSentence(result.last) { begins = true }
             (isLast, index) = (true, index + count)
             guard let last = result.last, !endsSentence(last) else { continue }
@@ -154,7 +167,8 @@ public enum DictatedText {
         func turn(_ said: [String], _ turns: [([String], Bool)]) -> ([String], Bool) {
             turns.first { turn in said.starts(with: turn.0) && (0..<turn.0.count - 1).allSatisfy { ["", ","].contains(parts(words[index + $0]).mark) } } ?? ([], false)
         }
-        func sentenceStart() -> Int { (result.lastIndex { endsSentence($0) }).map { $0 + 1 } ?? 0 }
+        /// Or of the sentence that has just ended.
+        func sentenceStart(at isStop: Bool = false) -> Int { (result.dropLast(isStop ? 1 : 0).lastIndex { endsSentence($0) }).map { $0 + 1 } ?? 0 }
         while index < words.count {
             let said = words[index...].prefix(3).map { plain(parts($0).word) }
             // "Scratch that." is about the sentence it's in, or the one before if it stands alone.
@@ -164,19 +178,46 @@ public enum DictatedText {
                 (index, begins) = (index + 2, true)
                 continue
             }
-            if let last = result.last, last.hasSuffix(","), index + turn(said, turns).0.count < words.count, case let turn = turn(said, turns), !turn.0.isEmpty {
+            // The recognizer often hears the break as the end of a sentence: "at 5. No, 6."
+            let isAsked = result.last?.hasSuffix("?") == true, isStop = isAsked || result.last.map { $0.hasSuffix(".") && !$0.hasSuffix("..") } ?? false
+            if let last = result.last, last.hasSuffix(",") || isStop, index + turn(said, turns).0.count < words.count, case let turn = turn(said, turns), !turn.0.isEmpty {
                 let mark = parts(words[index + turn.0.count - 1]).mark, next = words[index + turn.0.count], new = parts(next).word
                 // "No" and its like are set apart by commas. After "I mean" there needn't be one.
-                if mark == "," || mark.isEmpty && turn.0.count > 1 {
-                    let old = parts(last).word, isEnd = !parts(next).mark.isEmpty || index + turn.0.count + 1 == words.count
-                    if let again = result[sentenceStart()...].suffix(5).lastIndex(where: { plain($0) == plain(new) }), turn.1, starts.contains(plain(new)) {
+                let old = parts(last).word, isEnd = !parts(next).mark.isEmpty || index + turn.0.count + 1 == words.count
+                let isPlain = isNumber(old) && isNumber(new) || isDay(old) && isDay(new)
+                if mark == "," || mark.isEmpty && (turn.0.count > 1 || isPlain && isEnd) {
+                    let after = index + turn.0.count + 1
+                    // "At 5 p.m., no, 6 p.m." and "five dollars, no, six dollars": with what's counted said again, both go. Said once, it stays.
+                    if isNumber(new), parts(next).mark.isEmpty || isEnd, result.count - 2 >= sentenceStart(at: isStop), let number = result.dropLast().last, isNumber(number) {
+                        let unit = after < words.count && parts(next).mark.isEmpty ? parts(words[after]).word : ""
+                        let isAgain = !unit.isEmpty && (plain(unit) == plain(old) || isHalf(unit) && isHalf(old))
+                        if isAgain, !isStop || after + 1 == words.count || !parts(words[after]).mark.isEmpty {
+                            result.removeLast(2)
+                            index += turn.0.count
+                            continue
+                        }
+                        if isHalf(old), isEnd {
+                            result[result.count - 2] = String(new)
+                            let mark = parts(next).mark
+                            result[result.count - 1] = String(old) + (isHalf(old) && old.contains(".") ? "." : "") + (mark == "." && old.contains(".") ? "" : mark)
+                            index = after
+                            continue
+                        }
+                    }
+                    if !isStop, let again = result[sentenceStart()...].suffix(5).lastIndex(where: { plain($0) == plain(new) }), turn.1, starts.contains(plain(new)) {
                         result.removeSubrange(again...)
                         index += turn.0.count
                         continue
                     }
-                    if isNumber(old) && isNumber(new) || isDay(old) && isDay(new) || isEnd && isName(old) && isName(new) && result.count - 1 > sentenceStart() {
+                    if isPlain && (!isStop || isEnd || isDay(new) && ["at", "in", "on", "for", "morning", "afternoon", "evening", "night"].contains(plain(parts(words[index + turn.0.count + 1]).word)))
+                        || isEnd && !isAsked && isName(old) && isName(new) && result.count - 1 > sentenceStart(at: isStop) && (!isStop || turn.1) {
                         result.removeLast()
                         index += turn.0.count
+                        // Still a question.
+                        if isAsked, parts(next).mark == "." {
+                            result.append(new + "?")
+                            index += 1
+                        }
                         continue
                     }
                 }
@@ -187,10 +228,14 @@ public enum DictatedText {
         return result
     }
 
+    /// Which half of the day.
+    private static func isHalf(_ word: some StringProtocol) -> Bool { ["am", "pm"].contains(word.lowercased().filter { $0 != "." }) }
+
     private static func isNumber(_ word: some StringProtocol) -> Bool {
         let numbers: Set = ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve", "thirteen", "fourteen", "fifteen", "sixteen",
                             "seventeen", "eighteen", "nineteen", "twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety", "hundred", "thousand", "noon", "midnight"]
-        return numbers.contains(word.lowercased()) || word.first?.isNumber == true && word.allSatisfy { $0.isNumber || ":.,%".contains($0) }
+        let digits = word.drop { "$€£₹".contains($0) }
+        return numbers.contains(word.lowercased()) || digits.first?.isNumber == true && digits.allSatisfy { $0.isNumber || ":.,%".contains($0) }
     }
 
     private static func isDay(_ word: some StringProtocol) -> Bool {

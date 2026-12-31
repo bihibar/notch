@@ -131,7 +131,8 @@ Notes and transcripts are kept in `~/.notch/calls`. Tell people when you transcr
 Conductor's local database is only read. Switching and new tasks go through its `conductor://` links.
 
 Notch itself uses about 25 to 45 MB. While you talk to it, Claude Code runs beside it with about 50 MB more, and quits a minute after you close.
-Dictating uses about 200 MB more until it's done, once the models for calls are downloaded.
+Dictating uses about 200 MB more, and a little less for the minute after, so that the next one is ready at once. That's once the models for calls are downloaded.
+It leaves out “um” and what you take back: “at five, no, six” is typed as “at six”.
 
 The glass is Apple's, with less blur than the system's setting. That uses private values; if macOS drops them, it's standard glass.
 

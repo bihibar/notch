@@ -146,7 +146,8 @@ private struct VoiceView: View {
             if let confirmation = assistant.confirmation { ConfirmationCard(confirmation: confirmation, answer: assistant.resolve) }
             else if let permission = assistant.permission { PermissionCard(permission: permission, open: assistant.openSettings) }
         }
-        .padding(.top, 18).padding(.bottom, 14)
+        // With the panel's own margin that's as much as at the sides.
+        .padding(.top, 20).padding(.bottom, PanelColumns.inset)
         // Words alone are in the middle. A question stays where it is while its answer grows below it.
         .frame(maxWidth: .infinity, minHeight: 124, alignment: spoken.isEmpty && !assistant.asked.isEmpty ? .top : .center)
         .animation(reduceMotion ? nil : .smooth(duration: 0.4), value: assistant.status == nil)

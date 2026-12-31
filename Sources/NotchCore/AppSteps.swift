@@ -42,11 +42,16 @@ public enum AppStep: Equatable, Sendable {
 public enum AppRules {
     /// Places where a few keystrokes could run anything, reveal secrets or approve things in the user's name.
     public static func isOffLimits(_ bundle: String) -> Bool {
-        ["com.apple.Terminal", "com.googlecode.iterm2", "dev.warp.", "com.mitchellh.ghostty", "net.kovidgoyal.kitty", "org.alacritty",
-         "io.alacritty", "com.github.wez", "co.zeit.hyper", "com.apple.keychainaccess", "com.apple.Passwords", "com.1password.",
+        isTerminal(bundle) || ["com.apple.keychainaccess", "com.apple.Passwords", "com.1password.",
          "com.agilebits.", "com.bitwarden.", "com.lastpass.", "com.dashlane.", "com.apple.systempreferences", "com.apple.ScriptEditor2",
          "com.apple.Automator", "com.apple.shortcuts", "com.anthropic.claude", "com.bihibar.notch", "com.apple.SecurityAgent"]
             .contains { bundle.lowercased().hasPrefix($0.lowercased()) }
+    }
+
+    /// Where a line break runs what's before it.
+    public static func isTerminal(_ bundle: String) -> Bool {
+        ["com.apple.Terminal", "com.googlecode.iterm2", "dev.warp.", "com.mitchellh.ghostty", "net.kovidgoyal.kitty", "org.alacritty",
+         "io.alacritty", "com.github.wez", "co.zeit.hyper"].contains { bundle.lowercased().hasPrefix($0.lowercased()) }
     }
 
     private static func words(_ text: String) -> Set<String> { Set(text.lowercased().split { !$0.isLetter }.map(String.init)) }

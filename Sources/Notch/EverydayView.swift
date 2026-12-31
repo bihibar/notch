@@ -83,16 +83,6 @@ private struct StarCount: View {
     }
 }
 
-private struct Boxed: ViewModifier {
-    var isLit = false
-    func body(content: Content) -> some View {
-        content.padding(.horizontal, 12).padding(.vertical, 9).frame(maxWidth: .infinity, alignment: .leading)
-            .background(.white.opacity(isLit ? 0.17 : 0.1), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-            .animation(.easeOut(duration: 0.12), value: isLit)
-            .contentShape(Rectangle()).modifier(OutToButtons(from: 0))
-    }
-}
-
 /// Green when it's going well, orange when it isn't, red when it's off.
 private func tone(_ status: String) -> Color {
     let words = status.lowercased()
@@ -308,28 +298,31 @@ private struct TripPiece: View {
     let trip: Everyday.Trip
 
     var body: some View {
-        HStack(spacing: 10) {
-            Badge(symbol: trip.symbol)
-            VStack(alignment: .leading, spacing: 1) {
-                HStack(alignment: .firstTextBaseline, spacing: 7) {
-                    Text(trip.time).font(.title3.weight(.semibold))
-                    if !trip.detail.isEmpty { Text(trip.detail).font(.callout).foregroundStyle(.secondary) }
+        VStack(spacing: 14) {
+            HStack(spacing: 10) {
+                Badge(symbol: trip.symbol)
+                VStack(alignment: .leading, spacing: 1) {
+                    HStack(alignment: .firstTextBaseline, spacing: 7) {
+                        Text(trip.time).font(.title3.weight(.semibold))
+                        if !trip.detail.isEmpty { Text(trip.detail).font(.callout).foregroundStyle(.secondary) }
+                    }
+                    .monospacedDigit()
+                    HStack(spacing: 5) {
+                        Text(trip.from)
+                        Image(systemName: "arrow.right").font(.system(size: 9, weight: .bold)).accessibilityLabel("to")
+                        Text(trip.to)
+                    }
+                    .font(.callout).foregroundStyle(.secondary)
                 }
-                .monospacedDigit()
-                HStack(spacing: 5) {
-                    Text(trip.from)
-                    Image(systemName: "arrow.right").font(.system(size: 9, weight: .bold)).accessibilityLabel("to")
-                    Text(trip.to)
-                }
-                .font(.callout).foregroundStyle(.secondary)
+                .lineLimit(1)
+                Spacer(minLength: 0)
             }
-            .lineLimit(1)
-            Spacer(minLength: 8)
-            Button("Directions") { openMaps(URLQueryItem(name: "daddr", value: trip.to)) }.padding(.trailing, PanelColumns.button - PanelColumns.inset)
+            WideButton("Directions") { openMaps(URLQueryItem(name: "daddr", value: trip.to)) }
         }
     }
 }
 
+/// The whole line leads to Maps, as the arrow says. Several of them make a list.
 private struct PlacePiece: View {
     let place: Everyday.Place
     @State private var isHovered = false
@@ -339,15 +332,22 @@ private struct PlacePiece: View {
             HStack(spacing: 10) {
                 Badge(symbol: "mappin")
                 VStack(alignment: .leading, spacing: 1) {
-                    Text(place.name).font(.body.weight(.medium)).lineLimit(1)
+                    HStack(spacing: 8) {
+                        Text(place.name).font(.body.weight(.medium)).lineLimit(1)
+                        if let stars = place.stars { StarCount(value: stars).fixedSize() }
+                    }
                     Facts([place.kind] + place.facts)
                 }
                 Spacer(minLength: 8)
-                if let stars = place.stars { StarCount(value: stars) }
+                Image(systemName: "arrow.up.right").font(.system(size: 11, weight: .semibold)).foregroundStyle(isHovered ? .primary : .secondary).accessibilityHidden(true)
             }
-            .modifier(Boxed(isLit: isHovered))
+            .padding(.vertical, 7).padding(.horizontal, PanelColumns.inset)
+            .background(.white.opacity(isHovered ? 0.08 : 0), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .animation(.easeOut(duration: 0.12), value: isHovered).contentShape(Rectangle())
         }
         .buttonStyle(PressedButton()).onHover { isHovered = $0 }.help("Show in Maps")
+        // Lit up from one edge of the panel's fields to the other, without taking more room than its words.
+        .padding(.horizontal, -PanelColumns.inset).padding(.vertical, -7)
     }
 }
 
@@ -606,49 +606,49 @@ private struct MeaningPiece: View {
     let meaning: Everyday.Meaning
     @MainActor private static var voice: AVSpeechSynthesizer?
 
+    private func say() {
+        let voice = Self.voice ?? AVSpeechSynthesizer()
+        Self.voice = voice
+        voice.stopSpeaking(at: .immediate)
+        voice.speak(AVSpeechUtterance(string: meaning.word))
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 8) {
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(meaning.word).font(.title2.weight(.semibold))
-                    Facts([meaning.kind, meaning.sound])
+            VStack(alignment: .leading, spacing: 1) {
+                // Beside the word it says.
+                HStack(spacing: 8) {
+                    Text(meaning.word).font(.title2.weight(.semibold)).minimumScaleFactor(0.7)
+                    Button(action: say) { Image(systemName: "speaker.wave.2.fill").font(.system(size: 11, weight: .medium)).frame(width: 24, height: 24).background(.white.opacity(0.14), in: Circle()).contentShape(Circle()) }
+                        .buttonStyle(PressedButton()).help("Say it").accessibilityLabel("Say it")
                 }
-                .lineLimit(1)
-                Spacer(minLength: 8)
-                CircleButton("Say it", symbol: "speaker.wave.2.fill") {
-                    let voice = Self.voice ?? AVSpeechSynthesizer()
-                    Self.voice = voice
-                    voice.stopSpeaking(at: .immediate)
-                    voice.speak(AVSpeechUtterance(string: meaning.word))
-                }
-                .padding(.trailing, PanelColumns.button - PanelColumns.inset)
+                Facts([meaning.kind, meaning.sound])
             }
+            .lineLimit(1)
             Text(meaning.meaning).font(.body).lineSpacing(2).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 
-/// Something to take along, with a button for it.
+/// Something to take along. The button comes after it, where reading ends.
 private struct Takeaway: View {
     let title: String, text: String, detail: String
     var font = Font.body
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack {
+        VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: 4) {
                 Text(title).font(.callout).foregroundStyle(.secondary).lineLimit(1)
-                Spacer(minLength: 8)
-                CopyButton {
-                    NSPasteboard.general.clearContents()
-                    NSPasteboard.general.setString(text, forType: .string)
-                }
-                .fixedSize().padding(.trailing, -6).padding(.top, -3)
+                Text(text).font(font).lineSpacing(2).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+                if !detail.isEmpty { Text(detail).font(.callout).foregroundStyle(.secondary).lineLimit(2) }
             }
-            Text(text).font(font).lineSpacing(2).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
-            if !detail.isEmpty { Text(detail).font(.callout).foregroundStyle(.secondary).lineLimit(2) }
+            WideButton("Copy", done: "Copied") {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(text, forType: .string)
+            }
         }
-        .modifier(Boxed())
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 
@@ -674,8 +674,9 @@ private struct CardPiece: View {
                 Text(question).font(.body).foregroundStyle(.secondary)
                 Text(answer).font(.title3.weight(.semibold)).blur(radius: isShown ? 0 : 9).opacity(isShown ? 1 : 0.8)
             }
-            .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity).padding(.vertical, 5)
-            .modifier(Boxed(isLit: isHovered))
+            .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity).padding(16)
+            .background(.white.opacity(isHovered ? 0.17 : 0.1), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .animation(.easeOut(duration: 0.12), value: isHovered).contentShape(Rectangle())
         }
         .buttonStyle(PressedButton()).onHover { isHovered = $0 }
         .animation(reduceMotion ? nil : .smooth(duration: 0.35), value: isShown)
@@ -850,7 +851,7 @@ private struct MonthPiece: View {
                 }
             }
             // The numbers are in line with the edges of everything else, not their circles.
-            .padding(.horizontal, -5)
+            .padding(.horizontal, -5).padding(.bottom, -5)
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("\(first.formatted(.dateTime.month(.wide).year())), \(month.label) \(month.marked.map(String.init).joined(separator: ", "))")

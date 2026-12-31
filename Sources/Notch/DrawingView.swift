@@ -466,16 +466,9 @@ private struct NotePiece: View {
             Image(systemName: symbol).foregroundStyle(color).accessibilityHidden(true)
             Text(text).font(.body.weight(.medium)).lineSpacing(1).fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading)
         }
-        .padding(.horizontal, 12).padding(.vertical, 10)
+        .padding(12)
         .background(tone == .info ? .white.opacity(0.1) : color.opacity(0.16), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-        .modifier(OutToButtons(from: 0))
     }
-}
-
-/// Buttons and boxes reach as far as the field does.
-struct OutToButtons: ViewModifier {
-    var from = PanelColumns.button
-    func body(content: Content) -> some View { content.padding(.horizontal, from - PanelColumns.inset) }
 }
 
 private struct CodePiece: View {
@@ -490,9 +483,8 @@ private struct CodePiece: View {
             }
             .fixedSize()
         }
-        .padding(.leading, 12).padding(.trailing, 6).padding(.vertical, 6)
+        .padding(.leading, 12).padding([.trailing, .vertical], 8)
         .background(.black.opacity(0.3), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-        .modifier(OutToButtons(from: 0))
     }
 }
 
@@ -513,12 +505,11 @@ private struct LinkPiece: View {
                 .lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
                 Image(systemName: "arrow.up.right").font(.callout.weight(.semibold)).foregroundStyle(.secondary).accessibilityHidden(true)
             }
-            .padding(.horizontal, 12).padding(.vertical, 8)
+            .padding(12)
             .background(.white.opacity(isHovered ? 0.17 : 0.1), in: RoundedRectangle(cornerRadius: 14, style: .continuous)).contentShape(Rectangle())
         }
         .buttonStyle(PressedButton())
         .onHover { isHovered = $0 }
-        .modifier(OutToButtons(from: 0))
     }
 }
 
@@ -585,7 +576,6 @@ private struct ChoicesPiece: View {
             ForEach(Array(choices.enumerated()), id: \.offset) { index, choice in WideButton(choice, isMain: index == 0) { pick?(choice) } }
         }
         .disabled(pick == nil).opacity(pick == nil ? 0.5 : 1)
-        .modifier(OutToButtons())
     }
 }
 

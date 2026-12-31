@@ -593,7 +593,7 @@ struct ChatPage: View {
             // There while its app is still being looked for, or the panel would grow once it's found.
             if chat.host?.takesMessages != false {
                 HStack(spacing: 6) {
-                    TextField(chat.host.map { "Reply in \($0.name)" } ?? "Reply", text: $model.reply, axis: .vertical)
+                    TextField(chat.host.map { "\(chat.state == .sending ? "Sending to" : "Reply in") \($0.name)" } ?? "Reply", text: $model.reply, axis: .vertical)
                         .lineLimit(1...4)
                         .textFieldStyle(.plain)
                         .onSubmit { model.sendReply() }
@@ -616,8 +616,7 @@ struct ChatPage: View {
     private var note: String? {
         guard let host = chat.host else { return nil }
         switch chat.state {
-        case .ready, .sent: return host.takesMessages ? nil : "Answer it in \(host.name)."
-        case .sending: return "Sending to \(host.name)"
+        case .ready, .sending, .sent: return host.takesMessages ? nil : "Answer it in \(host.name)."
         case .failed(let reason): return reason
         }
     }
@@ -814,7 +813,8 @@ struct PageHeader<Actions: View>: View {
     var body: some View {
         BackRow(back: back) {
             VStack(alignment: .leading, spacing: 1) {
-                Text(title).font(.headline).help(title).accessibilityAddTraits(.isHeader)
+                // With something under it, it opened from a line that looks like this.
+                Text(title).font(subtitle == nil ? .headline : .body.weight(.medium)).help(title).accessibilityAddTraits(.isHeader)
                 if let subtitle, !subtitle.isEmpty { Text(subtitle).font(.subheadline).foregroundStyle(.secondary) }
             }
             .lineLimit(1)

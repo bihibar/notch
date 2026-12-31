@@ -255,9 +255,11 @@ final class AppModel {
             if new.message == nil, let host = new.host, !host.takesMessages { await host.show(); return }
             chat = new
             page = .chat
-            guard new.host == nil else { return }
-            let late = await host.value
-            if chat?.session.id == session.id { chat?.host = late }
+            if new.host == nil {
+                let late = await host.value
+                if chat?.session.id == session.id { chat?.host = late }
+            }
+            if new.message == nil, let late = await message.value, chat?.session.id == session.id, chat?.message == nil { chat?.message = late }
         }
     }
 
@@ -275,7 +277,8 @@ final class AppModel {
         Task {
             let message = await Task.detached { LastAnswer.find(session, chat: own) }.value
             guard var now = chat, now.session.id == session.id, let message, now.message != message else { return }
-            (now.message, now.sent) = (message, nil)
+            now.message = message
+            if now.state != .sending { now.sent = nil }
             chat = now
         }
     }
@@ -283,19 +286,23 @@ final class AppModel {
     func sendReply() {
         let written = reply, text = written.split(whereSeparator: \.isWhitespace).joined(separator: " ")
         guard !text.isEmpty, var current = chat, let host = current.host, current.state != .sending else { return }
-        current.state = .sending
+        // Where it's going to be right away, so the page moves only once. It's back in the field if it can't be sent.
+        let before = current.sent
+        (current.state, current.sent) = (.sending, text)
         chat = current
+        reply = ""
         Task {
             do {
                 try await actions.reply(text, in: host)
                 if chat?.session.id == current.session.id {
-                    chat?.sent = text
                     chat?.state = .sent
-                    // Unless there's something else in the field by now.
-                    if reply == written { reply = "" }
                 }
             } catch {
-                if chat?.session.id == current.session.id { chat?.state = .failed((error as? ToolError)?.message ?? error.localizedDescription) }
+                if chat?.session.id == current.session.id {
+                    chat?.state = .failed((error as? ToolError)?.message ?? error.localizedDescription)
+                    chat?.sent = before
+                    if reply.isEmpty { reply = written }
+                }
             }
         }
     }

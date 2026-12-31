@@ -22,10 +22,12 @@ struct CallsPage: View {
                         ForEach(days, id: \.day) { day in
                             VStack(alignment: .leading, spacing: 6) {
                                 SectionTitle(day.day).padding(.leading, PanelSection.padding)
-                                VStack(spacing: 0) { ForEach(day.notes) { NoteRow(note: $0, model: model, calls: calls) } }.modifier(PanelSection(vertical: 6))
+                                VStack(spacing: 0) { ForEach(day.notes) { NoteRow(note: $0, model: model, calls: calls) }.melts() }.modifier(PanelSection(vertical: 6))
                             }
+                            .melts()
                         }
                     }
+                    .animation(Melt.pace, value: calls.notes.map(\.id))
                 }
                 .scrollBounceBehavior(.basedOnSize) }
             }

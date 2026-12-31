@@ -133,13 +133,15 @@ struct HomeView: View {
                     .modifier(RowButtons())
                 }
             }
-            if calls.hasNews { CallSection(calls: calls, showLive: { model.page = .call }, read: model.read) }
+            .melts()
+            if calls.hasNews { CallSection(calls: calls, showLive: { model.page = .call }, read: model.read).melts() }
             if model.ai.isMissing {
                 ListRow(title: "Connect an AI", detail: "Claude or ChatGPT") { RowSymbol(name: "sparkles") } trailing: {
                     Button("Connect") { model.page = .settings }.prominentGlassButton().modifier(RowButtons())
                 }
+                .melts()
             }
-            if let error = model.connectError { Problem(text: error) }
+            if let error = model.connectError { Problem(text: error).melts() }
             // Still there after the notice has gone.
             if let notice = model.dictation.notice, notice.hasWords {
                 ListRow(title: notice.text, detail: "Dictated") { RowSymbol(name: "text.quote") } trailing: {
@@ -149,13 +151,23 @@ struct HomeView: View {
                     }
                     .modifier(RowButtons())
                 }
+                .melts()
             }
             agents
-            ForEach(model.media.rows) { MediaRow(row: $0, media: model.media) }
-            ForEach(model.timers.prefix(3)) { TimerRow(timer: $0, cancel: model.cancel) }
+            ForEach(model.media.rows) { MediaRow(row: $0, media: model.media) }.melts()
+            ForEach(model.timers.prefix(3)) { TimerRow(timer: $0, cancel: model.cancel) }.melts()
             AskButton(assistant: model.assistant).padding(.top, 8)
             footer.padding(.top, 10)
         }
+        .animation(Melt.pace, value: lines)
+    }
+
+    /// Which lines there are, whatever they say.
+    private var lines: [String] {
+        let all = model.allSessions, shown = all.prefix(Self.agentLimit).map(\.id)
+        return model.ringing.map { "ringing \($0.id)" } + [calls.hasNews ? "call" : "", calls.problem ?? "", calls.latest?.id ?? "", model.ai.isMissing ? "ai" : "", model.connectError ?? "",
+                                                           model.dictation.notice?.hasWords == true ? "dictated" : ""]
+            + shown + [all.count > Self.agentLimit ? "more" : ""] + model.media.rows.map { "media \($0.id)" } + model.timers.prefix(3).map { "timer \($0.id)" }
     }
 
     @ViewBuilder private var agents: some View {
@@ -163,6 +175,7 @@ struct HomeView: View {
         ForEach(shown) { session in
             Button { model.openChat(session) } label: { AgentRow(session: session) }.buttonStyle(ListButton()).help(session.detail)
         }
+        .melts()
         if hidden > 0 {
             Button { withAnimation(.smooth(duration: 0.25)) { model.showsMore.toggle() } } label: {
                 Text(model.showsMore ? "Show less" : "\(hidden) more").font(.callout).foregroundStyle(.secondary)
@@ -172,6 +185,7 @@ struct HomeView: View {
             }
             .buttonStyle(ListButton())
             .accessibilityLabel(model.showsMore ? "Show fewer agents" : "Show \(hidden) more agents")
+            .melts()
         }
     }
 
@@ -269,6 +283,7 @@ struct ListButton: ButtonStyle {
         var body: some View {
             configuration.label
                 .background(.white.opacity(configuration.isPressed ? 0.16 : isHovered ? 0.08 : 0), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .animation(.easeOut(duration: 0.12), value: isHovered)
                 .contentShape(Rectangle())
                 .onHover { isHovered = $0 }
         }
@@ -312,7 +327,7 @@ struct LinkButton: View {
 
     var body: some View {
         Button(action: action) {
-            Text(title).font(.callout).foregroundStyle(isHovered ? .primary : .secondary).frame(minHeight: 24).contentShape(Rectangle())
+            Text(title).font(.callout).foregroundStyle(isHovered ? .primary : .secondary).animation(.easeOut(duration: 0.12), value: isHovered).frame(minHeight: 24).contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .onHover { isHovered = $0 }
@@ -410,10 +425,11 @@ private struct CallSection: View {
                     .frame(height: PanelColumns.row)
                 }
             }
-            if let problem = calls.problem { Problem(text: problem) }
+            if let problem = calls.problem { Problem(text: problem).melts() }
             if let note = calls.latest {
                 Button { read(note) } label: { ListRow(title: note.title, detail: "Call notes are ready") { RowSymbol(name: "text.document.fill") } trailing: { Text("Read").font(.callout).foregroundStyle(.secondary) } }
                     .buttonStyle(ListButton())
+                    .melts()
             }
         }
     }
@@ -495,10 +511,12 @@ struct ConductorPage: View {
                             ForEach(group.workspaces) { item in
                                 WorkspaceRow(workspace: item, showsRepo: false) { model.open(item) }.padding(.leading, 14)
                             }
+                            .melts()
                         }
                     }
                 }
                 .modifier(PanelSection(vertical: PanelSection.padding - 1))
+                .animation(Melt.pace, value: openRepo)
             }
             .scrollIndicators(.never)
             .scrollBounceBehavior(.basedOnSize) }
@@ -520,6 +538,7 @@ struct RowButton: ButtonStyle {
                 .padding(.horizontal, 8)
                 .padding(.vertical, 5)
                 .background(.white.opacity(configuration.isPressed ? 0.18 : isHovered ? 0.1 : 0), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .animation(.easeOut(duration: 0.12), value: isHovered)
                 .contentShape(Rectangle())
                 .padding(.horizontal, -8)
                 .onHover { isHovered = $0 }
@@ -580,7 +599,8 @@ struct ChatPage: View {
                 if chat.message == nil, let host = chat.host { Button("Open") { model.showChat() }.help("Open it in \(host.name)") }
             }
             if let message = chat.message {
-                FittedHeight(limit: 320) { ScrollView {
+                // From the top again when it says something new.
+                FittedHeight(limit: 320) { Melting(message, alignment: .topLeading, scale: 1) { ScrollView {
                     Text(answer(message)).font(.body).lineSpacing(2).textSelection(.enabled)
                         .environment(\.openURL, OpenURLAction { url in
                             guard url == Self.app else { return .systemAction }
@@ -591,20 +611,20 @@ struct ChatPage: View {
                         .padding(.horizontal, PanelSection.padding)
                         .padding(.bottom, 14)
                 }
-                // From the top again when it says something new.
-                .id(message)
                 .scrollBounceBehavior(.basedOnSize)
-                .scrollIndicators(.never) }
+                .scrollIndicators(.never) } }
                 .modifier(FadedEdge(height: 14))
                 .padding(.bottom, -10)
+                .melts()
             }
             if let sent = chat.sent {
-                UserBubble(text: sent).font(.body).lineLimit(3).padding(.leading, 48).frame(maxWidth: .infinity, alignment: .trailing)
+                UserBubble(text: sent).font(.body).lineLimit(3).padding(.leading, 48).frame(maxWidth: .infinity, alignment: .trailing).melts()
             }
             if session.state == .working {
                 // In one line, however long it is.
-                ShimmerText(session.detail.count > 48 ? session.detail.prefix(47) + "…" : session.detail, font: .systemFont(ofSize: 13)).id(session.detail)
+                Melting(session.detail, alignment: .leading, scale: 1) { ShimmerText(session.detail.count > 48 ? session.detail.prefix(47) + "…" : session.detail, font: .systemFont(ofSize: 13)) }
                     .padding(.horizontal, PanelSection.padding)
+                    .melts()
             }
             // There while its app is still being looked for, or the panel would grow once it's found.
             if chat.host?.takesMessages != false {
@@ -622,8 +642,9 @@ struct ChatPage: View {
                 .glassSurface(RoundedRectangle(cornerRadius: 20, style: .continuous))
             }
             if let note { Text(note).font(.subheadline).foregroundStyle(isFailed ? AnyShapeStyle(.orange) : AnyShapeStyle(.secondary)).fixedSize(horizontal: false, vertical: true)
-                .multilineTextAlignment(.center).frame(maxWidth: .infinity) }
+                .multilineTextAlignment(.center).frame(maxWidth: .infinity).melts() }
         }
+        .animation(Melt.pace, value: [chat.message == nil ? "" : "message", chat.sent ?? "", session.state == .working ? "working" : "", note ?? "", chat.host?.takesMessages == false ? "" : "field"])
     }
 
     private var isFailed: Bool { if case .failed = chat.state { return true } else { return false } }

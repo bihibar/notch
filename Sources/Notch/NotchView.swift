@@ -38,6 +38,8 @@ struct PanelContent: View {
                 }
             } }
             .equatable()
+            // What changed while it was closed is simply there when it opens.
+            .transaction(value: model.visits) { ($0.animation, $0.disablesAnimations) = (nil, true) }
         }
         .padding(EdgeInsets(top: 8, leading: Self.margin, bottom: Self.margin, trailing: Self.margin))
         .glassButtons()

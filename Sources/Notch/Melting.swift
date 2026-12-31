@@ -34,6 +34,11 @@ struct Melt: Transition {
     }
 }
 
+extension View {
+    /// Comes and goes out of focus where it is, while the rest makes room.
+    func melts() -> some View { transition(Melt(scale: 1)) }
+}
+
 /// A symbol that melts into the next one.
 struct MeltingSymbol: View {
     let name: String

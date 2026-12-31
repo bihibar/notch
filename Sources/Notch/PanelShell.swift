@@ -225,9 +225,11 @@ final class PanelShell: NSView {
         guard isOpen, !isStill, let layer = content.layer else { return }
         let fade = CATransition()
         fade.type = .fade
-        fade.duration = 0.13
-        fade.timingFunction = CAMediaTimingFunction(name: .easeOut)
+        fade.duration = 0.24
+        fade.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
         layer.add(fade, forKey: "page")
+        // Both are out of focus while they trade places. Unless the panel is still coming into focus itself.
+        if stage.layer?.animation(forKey: "blur") == nil { blur([0, 6, 0], over: 0.24) }
     }
 
     /// The panel's content became taller or shorter.
@@ -464,22 +466,29 @@ final class PanelShell: NSView {
         zoom.duration = duration * 1.3
         zoom.timingFunction = CAMediaTimingFunction(controlPoints: 0.2, 0.8, 0.2, 1)
         layer.add(zoom, forKey: "scale")
-        guard let type = NSClassFromString("CAFilter") as? NSObject.Type,
-              let blur = type.perform(NSSelectorFromString("filterWithType:"), with: "gaussianBlur")?.takeUnretainedValue() as? NSObject else { return }
         let start = layer.animation(forKey: "blur") == nil ? (isShown ? 10 : 0) : (layer.presentation() ?? layer).value(forKeyPath: "filters.melt.inputRadius") as? Double ?? 0
-        blur.setValue("melt", forKey: "name")
-        blur.setValue(0, forKey: "inputRadius")
-        still { layer.filters = [blur] }
-        let melt = CABasicAnimation(keyPath: "filters.melt.inputRadius")
-        melt.fromValue = start
-        melt.toValue = isShown ? 0 : 10
+        blur([start, isShown ? 0 : 10], over: duration)
+    }
+
+    private var blurs = 0
+
+    /// Takes the content through these amounts of blur.
+    private func blur(_ amounts: [Double], over duration: Double) {
+        guard let layer = stage.layer, let type = NSClassFromString("CAFilter") as? NSObject.Type,
+              let filter = type.perform(NSSelectorFromString("filterWithType:"), with: "gaussianBlur")?.takeUnretainedValue() as? NSObject else { return }
+        filter.setValue("melt", forKey: "name")
+        filter.setValue(0, forKey: "inputRadius")
+        still { layer.filters = [filter] }
+        let melt = CAKeyframeAnimation(keyPath: "filters.melt.inputRadius")
+        melt.values = amounts
         melt.duration = duration
-        melt.timingFunction = CAMediaTimingFunction(name: .easeOut)
+        melt.timingFunctions = (1..<amounts.count).map { _ in CAMediaTimingFunction(name: .easeOut) }
         layer.add(melt, forKey: "blur")
         // Blurring by nothing still costs something on every frame.
-        let current = closings
+        blurs += 1
+        let current = blurs
         DispatchQueue.main.asyncAfter(deadline: .now() + duration + 0.05) { [weak self] in
-            guard let self, current == closings else { return }
+            guard let self, current == blurs else { return }
             still { layer.filters = nil }
         }
     }

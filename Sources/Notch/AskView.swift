@@ -19,7 +19,7 @@ struct AskView: View {
             PageHeader(title: "Ask", back: assistant.goBack) {
                 if !assistant.messages.isEmpty { CircleButton("Start over", symbol: "square.and.pencil") { assistant.startOver() } }
             }
-            if !assistant.messages.isEmpty || isBusy { conversation.padding(.top, 4).padding(.bottom, 8) }
+            if !assistant.messages.isEmpty || isBusy { conversation.padding(.top, 4).padding(.bottom, 8).melts() }
             if let ai = assistant.ai, ai.isMissing, !isBusy { NoAI(ai: ai, assistant: assistant) }
             else if let problem = assistant.problem {
                 Label(problem, systemImage: "exclamationmark.triangle.fill")
@@ -27,12 +27,14 @@ struct AskView: View {
                     .symbolRenderingMode(.multicolor)
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.horizontal, PanelColumns.inset)
+                    .melts()
             }
-            if let confirmation = assistant.confirmation { ConfirmationCard(confirmation: confirmation, answer: assistant.resolve) }
+            if let confirmation = assistant.confirmation { ConfirmationCard(confirmation: confirmation, answer: assistant.resolve).melts() }
             // Not while it's still answering: leaving then would lose the reply.
-            else if let permission = assistant.permission, !isBusy { PermissionCard(permission: permission, open: assistant.openSettings) }
+            else if let permission = assistant.permission, !isBusy { PermissionCard(permission: permission, open: assistant.openSettings).melts() }
             Composer(assistant: assistant)
         }
+        .animation(Melt.pace, value: [assistant.messages.isEmpty ? "" : "messages", assistant.problem ?? "", assistant.confirmation?.question ?? "", assistant.permission == nil ? "" : "permission"])
     }
 
     private var isBusy: Bool { if case .busy = assistant.phase { return true } else { return false } }
@@ -49,8 +51,8 @@ struct AskView: View {
         FittedHeight(limit: 340) { ScrollView {
             // An answer belongs to its question, so the next question is further away.
             VStack(alignment: .leading, spacing: 18) {
-                ForEach(assistant.messages) { view(of: $0).padding(.top, $0.isUser && $0.id != assistant.messages.first?.id ? 10 : 0) }
-                if let status = assistant.status { StatusLine(text: status).padding(.leading, PanelSection.padding) }
+                ForEach(assistant.messages) { view(of: $0).padding(.top, $0.isUser && $0.id != assistant.messages.first?.id ? 10 : 0) }.melts()
+                if let status = assistant.status { StatusLine(text: status).padding(.leading, PanelSection.padding).melts() }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 }
@@ -107,7 +109,7 @@ private struct StatusLine: View {
     let text: String
     var body: some View {
         // The words are drawn once, so other words are another view.
-        ShimmerText(text, font: .systemFont(ofSize: 13, weight: .medium)).id(text)
+        Melting(text, alignment: .leading, scale: 1) { ShimmerText(text, font: .systemFont(ofSize: 13, weight: .medium)) }
     }
 }
 
@@ -280,8 +282,10 @@ private struct Composer: View {
                                 .accessibilityLabel("Remove picture")
                         }
                     }
+                    .transition(Melt())
                 }
                 .padding(.leading, 6)
+                .melts()
             }
             HStack(spacing: 6) {
                 CircleButton("Attach a picture", symbol: "plus", action: choose)
@@ -302,6 +306,7 @@ private struct Composer: View {
             .padding(5)
             .glassSurface(RoundedRectangle(cornerRadius: 20, style: .continuous))
         }
+        .animation(Melt.pace, value: assistant.attachments.map(\.id))
         .onAppear { isFocused = true }
         .onChange(of: isFocused) {
             // Focus selects everything, and the next letter would replace what was just said.
@@ -386,6 +391,7 @@ struct CircleButton: View {
                 .glassSurface(Circle(), tint: tint ?? (isProminent ? .white.opacity(0.92) : isHovered ? .white.opacity(0.2) : nil), isInteractive: true)
                 .contentShape(Circle())
                 .animation(Melt.pace, value: isProminent)
+                .animation(.easeOut(duration: 0.12), value: isHovered)
         }
         .buttonStyle(.plain)
         .onHover { isHovered = $0 }

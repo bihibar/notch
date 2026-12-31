@@ -459,9 +459,9 @@ private final class DictationSession: @unchecked Sendable {
         }
         // A word or two are there sooner from Apple's, while the better one is still starting.
         if knows, better?.isLoaded == true || pace.length > 3 {
-            let guess = await on { [self] in
+            let guess = await on { [self] () -> Task<String?, Never>? in
                 if self.pace.isBehind { read() }
-                return guess
+                return self.guess
             }
             if var text = await guess?.value, !tidy(text).isEmpty {
                 // Apple's heard it too, and is done by now. With an accent each gets words wrong the other gets right.
@@ -470,7 +470,7 @@ private final class DictationSession: @unchecked Sendable {
             }
         }
         var text = tidy(await Self.value(of: quick, within: limit))
-        if text.isEmpty, knows, let guess = await on({ [self] in if guess == nil { read() }; return guess }) { text = tidy(await guess.value) }
+        if text.isEmpty, knows, let guess = await on({ [self] () -> Task<String?, Never>? in if self.guess == nil { read() }; return self.guess }) { text = tidy(await guess.value) }
         return text.isEmpty ? .unclear : .words(text, language: language)
     }
 

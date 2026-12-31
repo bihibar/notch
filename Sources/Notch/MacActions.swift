@@ -72,6 +72,12 @@ final class MacActions {
             model.assistant.readOutsideText()
             return try await WebPage.read(url)
 
+        case "weather":
+            return try await WebPage.weather(in: try input.require("place"), show: Forecast.Part(rawValue: input.string("show") ?? "") ?? .day, day: input.string("day") ?? "")
+        case "exchange_rate":
+            guard let amount = input.number("amount") else { throw ToolError("That isn't an amount.") }
+            return try await WebPage.convert(amount, from: try input.require("from"), to: try input.require("to"))
+
         case "remember": return try model.memory.remember(try input.require("fact"))
         case "forget": return try model.memory.forget(try input.require("words"))
         case "save_note": return try model.memory.note(try input.require("text"), title: input.string("title"))

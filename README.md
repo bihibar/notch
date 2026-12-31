@@ -28,8 +28,9 @@ display without a notch, it hides at the top edge, leans out as the pointer come
 - **Direct messages:** "tell Sam I'm late" goes out in Slack or Discord, or in the chat that's open in your browser. It checks the name,
   the field and the text before it presses Return, and sends nothing if any of them is off.
 - **Memory and notes:** it remembers lasting facts you mention and keeps notes, as text files you can edit (Settings > Memory).
-- **Drawn answers:** where a picture says more than a sentence, the answer is one: charts, tables, timelines, steps, a forecast, and about thirty
-  others.
+- **Drawn answers:** where a picture says more than a sentence, the answer is one: charts, tables, timelines, steps, recipes, bills, flights, clocks, translations and
+  about fifty others.
+- **Weather and currencies:** asked for the weather or an amount in another currency, it gets today's real numbers.
 - **Running agents:** click one to read its last message and answer it from the notch, in Claude, Conductor, T3 Code, Terminal, iTerm and Ghostty. Others open.
 - **Pictures and the screen:** paste, drop or pick a picture, attach the screen, or ask "what's on my screen?"
 - **Your apps:** Settings > Apps has a switch for each app with agents, and a pin for the one that gets a button on the front page.
@@ -96,7 +97,10 @@ can flag more; terminals, password managers and System
 Settings are off limits. Your questions, pictures, and anything an action returns, such as an app's text, go to the AI you chose, which this page calls Claude from here on.
 
 An answer that's drawn is plain text, such as `bars: Mon 4 | Tue 7`, which Notch turns into its own views. The AI can't send code or markup, and
-only links to websites open. `Drawing.swift` lists every piece.
+only links to websites open. `Drawing.swift` and `Everyday.swift` list every piece.
+
+The weather comes from [Open-Meteo](https://open-meteo.com) and exchange rates from [ExchangeRate-API](https://www.exchangerate-api.com), both without an account. They get the name of the
+place or the currency, and nothing else about you. If you don't name a place, it's the city of your Mac's time zone.
 
 Speech is turned into text on your Mac on macOS 26. Earlier versions may use Apple's servers for some languages.
 

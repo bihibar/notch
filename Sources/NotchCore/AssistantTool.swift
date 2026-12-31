@@ -109,6 +109,16 @@ public struct AssistantTool: Sendable {
         .init(name: "read_page", summary: "Read a web page in the background, without opening anything on screen.", status: "Reading the page", parameters: [
             .init(name: "url", type: "string", summary: "A full http or https address"),
         ]),
+        .init(name: "weather", summary: "The weather or the sun's times, as finished lines.", status: "Looking at the sky", parameters: [
+            .init(name: "place", type: "string", summary: "City, and its region or country if needed"),
+            .init(name: "show", type: "string", summary: "Today and its hours, the week, or sunrise and sunset", isRequired: false, choices: ["day", "week", "sun"]),
+            .init(name: "day", type: "string", summary: "yyyy-MM-dd, if it isn't today", isRequired: false),
+        ]),
+        .init(name: "exchange_rate", summary: "Convert money at today's rate, as a finished line.", status: "Checking the rate", parameters: [
+            .init(name: "amount", type: "number", summary: "How much"),
+            .init(name: "from", type: "string", summary: "Currency code, such as USD"),
+            .init(name: "to", type: "string", summary: "Currency code, such as NPR"),
+        ]),
         .init(name: "see_screen", summary: "Take a screenshot of what the user sees. For questions about the screen, or when app_look isn't enough.",
               status: "Looking at your screen"),
         .init(name: "find_files", summary: "Find files and folders on this Mac by name or by what's in them.", status: "Looking for files", parameters: [
@@ -161,6 +171,10 @@ public struct ToolInput: @unchecked Sendable {
     }
 
     public func bool(_ key: String) -> Bool { values[key] as? Bool ?? (string(key)?.lowercased() == "true") }
+
+    public func number(_ key: String) -> Double? {
+        values[key] as? Double ?? (values[key] as? Int).map(Double.init) ?? string(key).flatMap { Double($0.filter { $0 != "," }) }
+    }
 
     public func integer(_ key: String) -> Int? {
         if let number = values[key] as? Double { return Int(exactly: number.rounded()) }

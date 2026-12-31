@@ -54,6 +54,7 @@ public struct Drawing: Equatable, Sendable {
         case split
         /// Something to pick, by clicking or by saying it.
         case choices([String])
+        case everyday(Everyday)
     }
 
     public private(set) var pieces: [Piece] = []
@@ -62,7 +63,16 @@ public struct Drawing: Equatable, Sendable {
 
     /// Everything a model has to know.
     public static let guide = """
-    Draw whenever the answer has numbers, times, several things, an order, a comparison or a choice. One line per piece, no Markdown:
+    One line per piece, name first. These are examples of the form: never reuse their names, times or numbers.
+    \(basics)
+    Everyday pieces come first, before a title, list, table or sentence. A word's meaning is word, a phrase in another language translate, the time elsewhere clock (it shows the time by itself), a sum math, how long a night is sleep, \
+    calories nutrition, a text to someone message, something to watch or hear film or song, a day date, a decision or pros and cons pro and con, a quiz card:
+    \(Everyday.guide)
+    The first table line names its columns. The * marks the current step. Repeat a line's name to add more to it. At most 5 different pieces, 3 stats or rings, 7 bars, 7 lines of a kind, and 3 words in a table cell or a pick. \
+    Totals, tips and time asleep are worked out for you. Write how to do or cook something as lines that start with 1., 2. and so on. Offer a pick only for a real decision. Only true numbers, never made up. Don't repeat a piece in words.
+    """
+
+    static let basics = """
     title: Release 2.4
     stat: 31 h | Focus time | +12%
     bars: Mon 4 | Tue 7 | Wed 5
@@ -96,8 +106,6 @@ public struct Drawing: Equatable, Sendable {
     keys: cmd shift 4 | Screenshot
     pick: Ship now | Wait until Monday
     text: One short sentence.
-    The first table line names its columns. The * marks the current step. Repeat a line's name to add more to it. At most 5 different pieces, 3 stats or rings, 7 bars, 5 lines of a kind, and 3 words in a table cell or a pick. \
-    Offer a pick only for a real decision. Only true numbers, never made up. If one plain sentence says it all, write just that.
     """
 
     /// `isComplete` is false while more is on its way. A line is held back until it's whole, and so is a group that could still get more of its
@@ -161,7 +169,7 @@ public struct Drawing: Equatable, Sendable {
         case "steps", "path": "Laying out the steps"
         case "row", "list", "todo", "done", "person": "Making a list"
         case "event", "day", "until": "Putting the times together"
-        default: nil
+        default: Everyday.making(name)
         }
     }
 
@@ -193,7 +201,7 @@ public struct Drawing: Equatable, Sendable {
         while parts.last?.isEmpty == true { parts.removeLast() }
         if parts.first?.isEmpty == true, name != "table" { parts.removeFirst() }
         if name == "split" || name == "divider" { if !pieces.isEmpty { pieces.append(.split) }; return true }
-        guard let first = parts.first else { return Self.names.contains(name) }
+        guard let first = parts.first else { return Self.names.contains(name) || Everyday.names.contains(name) }
         func part(_ index: Int) -> String { index < parts.count ? parts[index] : "" }
         let points = parts.compactMap(Self.point), pair = parts.joined(separator: " | ")
 
@@ -280,7 +288,9 @@ public struct Drawing: Equatable, Sendable {
         case "keys", "key", "shortcut":
             pieces.append(.keys(first.split { $0 == " " || $0 == "+" || $0 == "-" }.prefix(5).map { Self.key(String($0)) }, label: part(1)))
         case "pick", "choose", "choice", "choices", "options": pieces.append(.choices(Array(parts.filter { !$0.isEmpty }.prefix(3))))
-        default: return false
+        default:
+            guard let new = Everyday(name, parts) else { return false }
+            if case .everyday(let last) = pieces.last, let both = last.adding(new) { replace(.everyday(both)) } else { pieces.append(.everyday(new)) }
         }
         return true
     }
@@ -355,7 +365,7 @@ public struct Drawing: Equatable, Sendable {
 
     private static let symbols = [
         "sun": "sun.max.fill", "sunny": "sun.max.fill", "clear": "sun.max.fill", "moon": "moon.fill", "night": "moon.stars.fill", "cloud": "cloud.fill", "clouds": "cloud.fill", "overcast": "cloud.fill",
-        "partly": "cloud.sun.fill", "rain": "cloud.rain.fill", "drizzle": "cloud.drizzle.fill", "shower": "cloud.rain.fill", "showers": "cloud.rain.fill", "storm": "cloud.bolt.rain.fill", "thunder": "cloud.bolt.fill",
+        "partly": "cloud.sun.fill", "cloudynight": "cloud.moon.fill", "rain": "cloud.rain.fill", "drizzle": "cloud.drizzle.fill", "shower": "cloud.rain.fill", "showers": "cloud.rain.fill", "storm": "cloud.bolt.rain.fill", "thunder": "cloud.bolt.fill",
         "snow": "snowflake", "wind": "wind", "fog": "cloud.fog.fill", "mist": "cloud.fog.fill", "haze": "sun.haze.fill",
         "plane": "airplane", "flight": "airplane", "train": "tram.fill", "bus": "bus.fill", "car": "car.fill", "walk": "figure.walk", "run": "figure.run", "bike": "bicycle", "boat": "ferry.fill", "hotel": "bed.double.fill",
         "sleep": "bed.double.fill", "food": "fork.knife", "coffee": "cup.and.saucer.fill", "home": "house.fill", "work": "briefcase.fill", "office": "building.2.fill", "school": "graduationcap.fill", "music": "music.note",
@@ -376,6 +386,7 @@ extension Drawing {
             switch $0 {
             case .text, .title, .icon, .stars, .countdown, .quote, .score, .keys, .rings, .choices, .link, .code, .note: true
             case .stats(let all): all.count == 1
+            case .everyday(let piece): piece.isStatement
             default: false
             }
         }
@@ -387,6 +398,7 @@ extension Drawing.Piece {
     var canGrow: Bool {
         switch self {
         case .stats, .rings, .rows, .list, .checks, .events, .people, .table, .days, .colors: true
+        case .everyday(let piece): piece.canGrow
         default: false
         }
     }
@@ -397,6 +409,7 @@ extension Drawing.Piece {
         case .stats, .rings: "Adding the numbers"
         case .events, .days: "Putting the times together"
         case .colors: "Picking the colors"
+        case .everyday(let piece): piece.making
         default: "Making a list"
         }
     }

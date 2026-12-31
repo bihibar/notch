@@ -129,6 +129,7 @@ private struct PieceView: View, Equatable {
             .frame(maxWidth: .infinity, alignment: side)
         case .split: Divider().overlay(.white.opacity(0.12))
         case .choices(let choices): ChoicesPiece(choices: choices, pick: pick)
+        case .everyday(let piece): EverydayView(piece: piece)
         }
     }
 }
@@ -136,7 +137,7 @@ private struct PieceView: View, Equatable {
 private struct ListItem { var mark: String, text: String }
 
 /// One thing under the other.
-private struct Lines<Item, Content: View>: View {
+struct Lines<Item, Content: View>: View {
     let items: [Item]
     var spacing: CGFloat
     let content: (Item) -> Content
@@ -149,7 +150,7 @@ private struct Lines<Item, Content: View>: View {
 }
 
 /// What it is on the left, and what there is to say about it on the right.
-private struct Line: View {
+struct Line: View {
     let title: String, detail: String, end: String
 
     var body: some View {
@@ -275,7 +276,7 @@ private struct RankPiece: View {
 }
 
 /// macOS draws its own in grey wherever the window isn't the active one, and the notch never is.
-private struct Meter: View {
+struct Meter: View {
     let value: Double
     var isMain = true
 
@@ -472,7 +473,7 @@ private struct NotePiece: View {
 }
 
 /// Buttons and boxes reach as far as the field does.
-private struct OutToButtons: ViewModifier {
+struct OutToButtons: ViewModifier {
     var from = PanelColumns.button
     func body(content: Content) -> some View { content.padding(.horizontal, from - PanelColumns.inset) }
 }

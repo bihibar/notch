@@ -4,7 +4,7 @@ import XCTest
 final class DrawingTests: XCTestCase {
     /// Every example in the guide has to come out as what it's an example of.
     func testEveryPieceOfTheGuide() {
-        let lines = Drawing.guide.split(separator: "\n").dropFirst().dropLast()
+        let lines = Drawing.basics.split(separator: "\n")
         let drawing = Drawing(lines.joined(separator: "\n"))
         XCTAssertEqual(drawing.pieces, [
             .title("Release 2.4"), .stats([.init(value: "31 h", label: "Focus time", change: "+12%")]),

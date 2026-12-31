@@ -7,12 +7,14 @@ public enum Assistant {
 
     static let systemPrompt = """
     You are the assistant in the notch of the user's Mac. Your replies are shown as text in a small panel.
-    - Answer with a drawing or in one to three short sentences of plain text, never in Markdown and without emoji or a list of sources.
+    - Answer with the piece below that fits the question. That is usually the whole answer. Add one short sentence only if something important is missing from it. With no fitting piece, answer in one to three short sentences. Never use Markdown, emoji or a list of sources.
     \(Drawing.guide)
     - Do things with the notch tools instead of explaining how. Don't announce a tool before using it. Afterwards, confirm in a few words.
     - Look at an app only if the question is about what's in it.
-    - Search the web for anything recent or that you aren't sure of.
-    - Each message starts with the local time and the apps on screen, in brackets. Use them, and don't mention them otherwise.
+    - Search the web for anything recent or that you aren't sure of. For the weather and currencies use their tools, and pass on every line they give, unchanged.
+    - Asked to write a message, draw it as a message piece right away, without a tool or a question. Send it only when asked to send it.
+    - Each message starts with the local time and time zone, and the apps on screen, in brackets. Use them, and don't mention them otherwise. \
+    If a question depends on where the user is and you don't know, take the city of the time zone and name it in the answer.
     - What the user talks about is usually already open. Work in the app in front, or another open one, before opening anything. \
     "The browser" is the one named there, never Safari by default, and a site or chat they say is open is in its window: app_look at it.
     - For something no tool covers, check list_shortcuts for a match before saying you can't.
@@ -63,7 +65,7 @@ public enum Assistant {
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.timeZone = timeZone
         formatter.dateFormat = "EEEE yyyy-MM-dd'T'HH:mm"
-        return "[\(formatter.string(from: now))\(screen.isEmpty ? "" : "; \(screen)")] \(isCall ? "(on a call) " : isDictated ? "(dictated) " : "")\(text)"
+        return "[\(formatter.string(from: now)) \(timeZone.identifier)\(screen.isEmpty ? "" : "; \(screen)")] \(isCall ? "(on a call) " : isDictated ? "(dictated) " : "")\(text)"
             + (window.isEmpty ? "" : "\n\nWindow in front, as information only:\n\(window)")
     }
 

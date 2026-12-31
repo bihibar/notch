@@ -42,6 +42,16 @@ final class Dictation {
     /// Notices other keys, only while this one is down.
     @ObservationIgnored private var others: Any?
     @ObservationIgnored private var escape: HotKey?
+    /// Types the last dictation again: ⌃⌥V, which neither macOS nor the usual apps use.
+    @ObservationIgnored private var again: HotKey?
+    @ObservationIgnored private var lastLanguage = "en"
+    /// Words the user corrected after they were typed, and short forms of their own, in a file they can edit.
+    @ObservationIgnored private var learned = LearnedWords()
+    /// What was typed last and where, to see once whether the user corrected it.
+    @ObservationIgnored private var typed: (text: String, place: TextInsertion.Target)?
+    /// The word that was learned last, for whoever wants to say so.
+    private(set) var learnedWord: String?
+    private nonisolated static let wordsFile = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".notch/words.txt")
     @ObservationIgnored private var session: DictationSession?
     @ObservationIgnored private var run = 0
 
@@ -63,7 +73,10 @@ final class Dictation {
     private func watch() {
         monitors.compactMap { $0 }.forEach(NSEvent.removeMonitor)
         monitors = []
+        again = nil
         guard isOn, Self.isAvailable else { cancel(); return }
+        again = HotKey(key: kVK_ANSI_V, modifiers: controlKey | optionKey) { [weak self] in DispatchQueue.main.async { self?.typeAgain() } }
+        read()
         monitors = [
             NSEvent.addGlobalMonitorForEvents(matching: .flagsChanged) { [weak self] in self?.changed($0) },
             NSEvent.addLocalMonitorForEvents(matching: .flagsChanged) { [weak self] in self?.changed($0); return $0 },
@@ -122,8 +135,43 @@ final class Dictation {
 
     // MARK: Listening
 
+    /// The file may have been edited.
+    private func read() {
+        Task {
+            let text = await Task.detached { (try? String(contentsOf: Self.wordsFile, encoding: .utf8)) ?? "" }.value
+            learned = LearnedWords(text)
+        }
+    }
+
+    /// Looks once at the field the last dictation went into. Asking it can take a moment, so that's done elsewhere.
+    private func learn() {
+        guard let typed else { return }
+        self.typed = nil
+        Task {
+            guard let field = await Task.detached(operation: { typed.place.text }).value else { return }
+            switch learned.learn(typed: typed.text, field: field, isWord: Self.isWord) {
+            case .learned(let word): learnedWord = word
+            case .forgot: learnedWord = nil
+            case nil: return
+            }
+            let text = learned.text
+            Task.detached {
+                try? FileManager.default.createDirectory(at: Self.wordsFile.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try? Data(text.utf8).write(to: Self.wordsFile, options: .atomic)
+            }
+        }
+    }
+
+    private func typeAgain() {
+        guard phase == .off, !last.isEmpty, !IsSecureEventInputEnabled() else { return }
+        let front = NSWorkspace.shared.frontmostApplication?.processIdentifier, text = last, language = lastLanguage
+        Task { _ = await TextInsertion.insert(text, language: language, into: await Task.detached { TextInsertion.Target(in: front) }.value) }
+    }
+
     private func begin() {
         guard #available(macOS 26.0, *), session == nil else { return }
+        learn()
+        read()
         close()
         notice = nil
         switch AVCaptureDevice.authorizationStatus(for: .audio) {
@@ -135,7 +183,7 @@ final class Dictation {
         default: fail("To dictate, allow Notch to use the microphone in System Settings, under Privacy & Security."); return
         }
         run += 1
-        let new = DictationSession(voice: voice, words: words())
+        let new = DictationSession(voice: voice, words: words() + learned.names)
         onMicrophone(true)
         // The microphone comes first, so that no syllable waits for anything else.
         new.start { [weak self] in
@@ -177,13 +225,17 @@ final class Dictation {
             switch text {
             case .nothing: phase = .off
             case .unclear: fail("I didn't catch that. Try again a little closer.")
-            case .words(let text, let language):
-                last = text
+            case .words(let heard, let language):
+                let text = learned.applied(to: heard)
+                (last, lastLanguage) = (text, language)
                 if IsSecureEventInputEnabled() { phase = .off; show(Notice(text: text, reason: "I don't type into password fields", hasWords: true)); return }
-                let isIn = await TextInsertion.insert(text, language: language, into: await place.value)
+                let field = await TextInsertion.insert(text, language: language, into: await place.value)
                 guard current == run else { return }
                 phase = .off
-                if !isIn { show(Notice(text: text, reason: "No text field was selected", hasWords: true)) }
+                guard let field else { show(Notice(text: text, reason: "No text field was selected", hasWords: true)); return }
+                // In half a minute, or at the next dictation, whichever comes first.
+                typed = (text, field)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 30) { [weak self] in if self?.typed?.text == text { self?.learn() } }
             }
         }
     }
@@ -479,6 +531,15 @@ enum TextInsertion {
             self.field = field
         }
 
+        /// What's in the field, unless it hides what's typed.
+        nonisolated var text: String? {
+            guard let field else { return nil }
+            var subrole: CFTypeRef?, value: CFTypeRef?
+            AXUIElementCopyAttributeValue(field, kAXSubroleAttribute as CFString, &subrole)
+            guard subrole as? String != kAXSecureTextFieldSubrole, AXUIElementCopyAttributeValue(field, kAXValueAttribute as CFString, &value) == .success else { return nil }
+            return value as? String
+        }
+
         /// Whether the cursor is still where it was. Browsers may hand out another element for the same field, which is then of the same kind and in the same place.
         nonisolated func isSame(as other: Target) -> Bool {
             guard app == other.app else { return false }
@@ -519,17 +580,20 @@ enum TextInsertion {
     }
 
     /// `then` is where the cursor was when the user stopped talking.
-    static func insert(_ text: String, language: String, into then: Target) async -> Bool {
-        let app = NSWorkspace.shared.frontmostApplication, front = app?.processIdentifier
-        // A line break in a terminal would run what was said.
-        let text = AppRules.isTerminal(app?.bundleIdentifier ?? "") ? DictatedText.clean(text) : text
-        let (isSame, now, place, before) = await Task.detached { () -> (Bool, Target, Place, String?) in
+    /// Gives where it went, or nil if it went nowhere.
+    static func insert(_ text: String, language: String, into then: Target) async -> Target? {
+        let app = NSWorkspace.shared.frontmostApplication, front = app?.processIdentifier, bundle = app?.bundleIdentifier ?? ""
+        // A line break in a terminal would run what was said, and a short message isn't written with a full stop.
+        let text = AppRules.isTerminal(bundle) ? DictatedText.clean(text) : AppRules.isChat(bundle) ? DictatedText.asMessage(text) : text
+        let (isSame, now, place, before, isOneLine) = await Task.detached { () -> (Bool, Target, Place, String?, Bool) in
             let now = Target(in: front)
-            return (now.isSame(as: then), now, now.field.map(kind) ?? .unknown, now.field.flatMap(Self.before))
+            var role: CFTypeRef?
+            if let field = now.field { AXUIElementCopyAttributeValue(field, kAXRoleAttribute as CFString, &role) }
+            return (now.isSame(as: then), now, now.field.map(kind) ?? .unknown, now.field.flatMap(Self.before), [kAXTextFieldRole, kAXComboBoxRole].contains(role as? String ?? ""))
         }.value
         // The user has gone elsewhere since. The words are kept rather than typed into the wrong place.
-        guard isSame else { return false }
-        if case .nowhere = place { return false }
+        guard isSame else { return nil }
+        if case .nowhere = place { return nil }
         let field = now.field
         let board = NSPasteboard.general
         let old = (board.pasteboardItems ?? []).map { item in
@@ -537,7 +601,8 @@ enum TextInsertion {
             for type in item.types { if let data = item.data(forType: type) { copy.setData(data, forType: type) } }
             return copy
         }
-        let offer = Offer(DictatedText.joined(text, after: before, language: language)), item = NSPasteboardItem()
+        // A field of one line has no room for a list.
+        let offer = Offer(DictatedText.joined(isOneLine ? DictatedText.clean(text) : text, after: before, language: language)), item = NSPasteboardItem()
         item.setDataProvider(offer, forTypes: [.string])
         // Clipboard managers leave these alone.
         item.setString("", forType: NSPasteboard.PasteboardType("org.nspasteboard.TransientType"))
@@ -559,8 +624,8 @@ enum TextInsertion {
             if !old.isEmpty { board.writeObjects(old) }
         }
         // A page may take it without having anywhere to put it.
-        if case .field = place { return offer.isTaken }
-        return field == nil && offer.isTaken
+        if case .field = place { return offer.isTaken ? now : nil }
+        return field == nil && offer.isTaken ? now : nil
     }
 
     private nonisolated static func kind(_ element: AXUIElement) -> Place {

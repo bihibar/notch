@@ -93,7 +93,7 @@ public enum DictatedText {
     /// Only English is known well enough to take words out of.
     public static func tidy(_ text: String, language: String = "en", names: [String] = []) -> String {
         var words = text.split(whereSeparator: \.isWhitespace).map(String.init)
-        if language == "en" { words = withoutRepeats(corrected(withoutFillers(words))) }
+        if language == "en" { words = withList(withMarks(withoutRepeats(corrected(withoutFillers(words))))) }
         words = named(words, names)
         let tidy = withoutLoneStop(language == "en" ? withLines(words) : words.joined(separator: " "))
         // Someone who only said "um" gets that.
@@ -123,7 +123,7 @@ public enum DictatedText {
             // "Ah, I see" is meant. "Ah, no, Tuesday" isn't.
             else if sound.lowercased() == "ah", mark == ",", index + 1 < words.count, ["no", "sorry", "wait"].contains(plain(parts(words[index + 1]).word)) { count = 1 }
             // "It was, like, huge" and "You know, it works". Not "I like it" or "you know what I mean".
-            else if sound.lowercased() == "like", mark == ",", result.last?.hasSuffix(",") == true { count = 1 }
+            else if ["like", "ah"].contains(sound.lowercased()), mark == ",", result.last?.hasSuffix(",") == true { count = 1 }
             else if sound.lowercased() == "you", mark.isEmpty, isOpen, index + 1 < words.count, words[index + 1].lowercased() == "know," { count = 2 }
             guard count > 0 else {
                 result.append(begins ? capitalized(word) : word)
@@ -160,7 +160,7 @@ public enum DictatedText {
     static func corrected(_ words: [String]) -> [String] {
         // Each with whether what follows may also be a start made again, which an apology or a second thought needn't be.
         let turns: [([String], Bool)] = [(["no", "wait"], true), (["wait", "no"], true), (["actually", "make", "it"], false), (["i", "mean"], true), (["or", "rather"], true),
-                                         (["no"], true), (["sorry"], false), (["wait"], false), (["actually"], false)]
+                                         (["no"], true), (["sorry"], false), (["wait"], false), (["actually"], false), (["rather"], false)]
         let starts: Set = ["to", "at", "on", "in", "for", "with", "from", "by", "the", "a", "an", "my", "his", "her", "our", "their", "this", "that", "next", "last"]
         var result: [String] = [], index = 0, begins = false
         // The longest that's said here, "no, wait," with or without the comma inside.
@@ -205,6 +205,13 @@ public enum DictatedText {
                         }
                     }
                     if !isStop, let again = result[sentenceStart()...].suffix(5).lastIndex(where: { plain($0) == plain(new) }), turn.1, starts.contains(plain(new)) {
+                        result.removeSubrange(again...)
+                        index += turn.0.count
+                        continue
+                    }
+                    // "On the table. No, on the shelf." A few words that end the sentence, not "No, on second thought, leave it."
+                    if isStop, !isAsked, turn.1, starts.contains(plain(new)), let end = words[(index + turn.0.count)...].prefix(4).firstIndex(where: { !parts($0).mark.isEmpty }),
+                       parts(words[end]).mark == ".", let again = result[sentenceStart(at: true)...].suffix(5).lastIndex(where: { plain($0) == plain(new) }) {
                         result.removeSubrange(again...)
                         index += turn.0.count
                         continue
@@ -255,14 +262,17 @@ public enum DictatedText {
         for (index, word) in words.enumerated() {
             let mark = parts(word).mark, now = plain(parts(word).word), count = result.count
             guard skip == 0 else { skip -= 1; continue }
-            // Two to four words, a comma, and the same words again with more to come.
+            // Two to four words, a comma, and the same words again with more to come. Three and more also without the comma, which not every recognizer hears.
+            // Two only where they can't be someone's words reported: "he said, he said no" stays.
             if let length = (2...4).reversed().first(where: { length in
-                count >= length && index + length < words.count && result[count - 1].hasSuffix(",") && !result[count - 1].dropLast().contains(where: ".,!?;:".contains)
+                count >= length && index + length < words.count && (result[count - 1].hasSuffix(",") || length > 2 && parts(result[count - 1]).mark.isEmpty)
+                    && !result[count - 1].dropLast().contains(where: ".,!?;:".contains)
+                    && (length > 2 || articles.union(["to", "at", "on", "in", "for", "with", "from", "by", "of"]).contains(now) || people.contains(now) && helpers.contains(plain(parts(words[index + 1]).word)))
                     && (0..<length).allSatisfy { plain(parts(result[count - length + $0]).word) == plain(parts(words[index + $0]).word) }
                     && (0..<length - 1).allSatisfy { parts(result[count - length + $0]).mark.isEmpty && parts(words[index + $0]).mark.isEmpty }
                     && !parts(words[index + length - 1]).mark.contains(where: ".?!".contains)
             }) {
-                result[count - 1].removeLast()
+                if result[count - 1].hasSuffix(",") { result[count - 1].removeLast() }
                 skip = length - 1
             // Without a comma, punctuation in between means it was meant: the words before only match without any.
             } else if count >= 1, plain(result[count - 1]) == now, alone.contains(now) {
@@ -278,6 +288,51 @@ public enum DictatedText {
         return result
     }
 
+    /// "Is it ready question mark" is "Is it ready?", and so with "exclamation mark" and "full stop", where a clause ends on them.
+    /// "Put a question mark there" and "come to a full stop." are about the marks. "Period" and "comma" are always words.
+    static func withMarks(_ words: [String]) -> [String] {
+        var result: [String] = [], index = 0, begins = false
+        while index < words.count {
+            let pair = words[index...].prefix(2).map { plain(parts($0).word) }
+            if let last = result.last, parts(last).mark.isEmpty, !["a", "an", "the", "this", "that", "one", "another", "no"].contains(plain(last)), parts(words[index]).mark.isEmpty,
+               let mark = [["question", "mark"]: "?", ["exclamation", "mark"]: "!", ["exclamation", "point"]: "!", ["full", "stop"]: "."][pair],
+               index + 2 == words.count || !parts(words[index + 1]).mark.isEmpty {
+                result[result.count - 1] += mark
+                (index, begins) = (index + 2, true)
+                continue
+            }
+            result.append(begins ? capitalized(words[index]) : words[index])
+            (index, begins) = (index + 1, false)
+        }
+        return result
+    }
+
+    /// "First, bread. Second, milk. Third, eggs." is a list of three lines, and so is what the recognizer already numbered. Only from three on, in order, each with something to it.
+    /// "The first one was good, the second one bad" and "One, two, three, go!" are sentences.
+    static func withList(_ words: [String]) -> [String] {
+        let places = [["first", "firstly", "1st", "one"], ["second", "secondly", "2nd", "two"], ["third", "thirdly", "3rd", "three"], ["fourth", "fourthly", "4th", "four"], ["fifth", "5th", "five"],
+                      ["sixth", "6th", "six"], ["seventh", "7th", "seven"], ["eighth", "8th", "eight"], ["ninth", "9th", "nine"], ["tenth", "10th", "ten"]]
+        var found: [Int] = []
+        for (index, word) in words.enumerated() where found.count < places.count && index + 1 < words.count && index > (found.last ?? -2) + 1 {
+            let (said, mark) = parts(word), begins = endsSentence(index > 0 ? words[index - 1] : nil), follows = index > 0 && !parts(words[index - 1]).mark.isEmpty
+            if word == "\(found.count + 1)." {
+                if begins || follows { found.append(index) }
+            } else if let which = places[found.count].firstIndex(of: plain(said)) {
+                // With its own comma after a pause. At the start of a sentence "First we" will do, but "One day" won't.
+                if (begins || follows) && (mark == "," || mark == ":") || begins && mark.isEmpty && which < places[found.count].count - 1 { found.append(index) }
+            }
+        }
+        guard found.count >= 3 else { return words }
+        var result = words
+        for (number, index) in found.enumerated() {
+            result[index] = (index == 0 ? "" : "\n") + "\(number + 1)."
+            result[index + 1] = capitalized(result[index + 1])
+            // What was heard as one long sentence ends before each item.
+            if index > 0, !endsSentence(result[index - 1]) { result[index - 1] = parts(result[index - 1]).word + "." }
+        }
+        return result
+    }
+
     /// "New line." and "New paragraph.", said as sentences of their own, are line breaks. In "add a new line" they're words.
     static func withLines(_ words: [String]) -> String {
         var text = "", index = 0
@@ -289,7 +344,7 @@ public enum DictatedText {
                 text += breaks
                 index += 2
             } else {
-                text += (text.isEmpty || text.hasSuffix("\n") ? "" : " ") + word
+                text += (text.isEmpty || text.hasSuffix("\n") || word.hasPrefix("\n") ? "" : " ") + word
                 index += 1
             }
         }
@@ -341,6 +396,13 @@ public enum DictatedText {
     /// A word or two aren't a sentence: "Sounds good", as it would be typed into a search field or a chat.
     static func withoutLoneStop(_ text: String) -> String {
         guard text.hasSuffix("."), text.split(whereSeparator: \.isWhitespace).count <= 2, !text.dropLast().contains(where: ".?!".contains) else { return text }
+        return String(text.dropLast())
+    }
+
+    /// A message of a sentence or two is sent without its last full stop. A question mark stays, and so does everything in longer ones.
+    public static func asMessage(_ text: String) -> String {
+        guard text.hasSuffix("."), !text.hasSuffix(".."), !text.contains(where: \.isNewline),
+              text.split(whereSeparator: \.isWhitespace).filter({ $0.last.map(".?!".contains) == true }).count <= 2 else { return text }
         return String(text.dropLast())
     }
 

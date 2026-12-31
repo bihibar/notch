@@ -160,7 +160,18 @@ final class AgentsAndDictationTests: XCTestCase {
         ("Call the bank and, scratch that, email them today.", "Email them today."),
         ("First point. New line. Second point.", "First point.\nSecond point."),
         ("Sounds good.", "Sounds good"),
+        // As recognizers wrote these when they were spoken to them.
+        ("Send it to Rowan. No, to Ana.", "Send it to Ana."),
+        ("Put it on the table. No, on the shelf.", "Put it on the shelf."),
+        ("Go to the store. I mean, to the market.", "Go to the market."),
+        ("Send it to send it to Ana today.", "Send it to Ana today."),
+        ("Um, I think, ah, we should go.", "I think, we should go."),
+        ("Book a table for four, rather five.", "Book a table for five."),
         // What only looks like one of those.
+        ("He said, he said no.", nil),
+        ("Put it on the table. No, on second thought, leave it there.", nil),
+        ("Is it on the table? No, on the shelf.", nil),
+        ("Ah, I see what you mean.", nil),
         ("No, I don't think so.", nil),
         ("I like it.", nil),
         ("Actually it works.", nil),
@@ -192,6 +203,41 @@ final class AgentsAndDictationTests: XCTestCase {
         let start = Date()
         for _ in 0..<20 { for (heard, _) in Self.meant { _ = DictatedText.tidy(heard) } }
         XCTAssertLessThan(Date().timeIntervalSince(start) / Double(20 * Self.meant.count), 0.001)
+    }
+
+    func testLearningFromWhatTheUserCorrects() {
+        let dictionary: Set = ["their", "there", "cube", "control", "the", "cuddle", "you", "talk", "key", "cube", "cattle", "test", "tests", "and", "run", "then", "now"]
+        func isWord(_ word: String) -> Bool { dictionary.contains(word.lowercased()) }
+        var words = LearnedWords()
+        // One word changed, in the middle of a field that had text before.
+        XCTAssertEqual(words.learn(typed: "Then run cube cuddle now.", field: "Hello. Then run kubectl now.", isWord: isWord), .learned("kubectl"))
+        XCTAssertEqual(words.pairs.map(\.heard), ["cube cuddle"])
+        XCTAssertEqual(words.applied(to: "Run Cube cuddle, and the tests."), "Run kubectl, and the tests.")
+        XCTAssertEqual(words.names, ["kubectl"])
+        // The first and the last word can be the one.
+        XCTAssertEqual(words.learn(typed: "Roven is there now", field: "Rowan is there now", isWord: isWord), .learned("Rowan"))
+        XCTAssertEqual(words.learn(typed: "Then run the test sweet", field: "Then run the test suite-x", isWord: isWord), .learned("suite-x"))
+        // Changed back: it was wrong to learn it.
+        XCTAssertEqual(words.learn(typed: "Then run kubectl now.", field: "Then run cube cuddle now.", isWord: isWord), .forgot("kubectl"))
+        XCTAssertEqual(words.applied(to: "Run cube cuddle."), "Run cube cuddle.")
+        // Nothing to learn from: untouched, an ordinary word for another, numbers and codes, a rewrite, too little around it, or text that's gone.
+        for (typed, field) in [("Then run the tests now", "Before. Then run the tests now. After."), ("Put it over their now", "Put it over there now"),
+                               ("The code is four two now", "The code is 42 now"), ("The key is cattle now", "The key is x9Kq2 now"),
+                               ("Then run the tests now", "Later we could try something else"), ("Run cube", "Run kubectl"), ("Then run the tests now", ""),
+                               ("Then run the tests now", "Then start all the checks now")] {
+            XCTAssertNil(words.learn(typed: typed, field: field, isWord: isWord), typed)
+        }
+        XCTAssertEqual(words.pairs.count, 2)
+
+        // The file is the user's to edit: comments, either arrow, and short forms that stand for a whole dictation.
+        let file = LearnedWords("# mine\ncube cuddle -> kubectl\nMy Address → 12 Example Street, Springfield\nsign off → Best wishes\nnot a line\n")
+        XCTAssertEqual(file.pairs.count, 3)
+        XCTAssertEqual(LearnedWords(file.text), file)
+        XCTAssertEqual(file.applied(to: "My address."), "12 Example Street, Springfield")
+        XCTAssertEqual(file.applied(to: "Send it to my address."), "Send it to my address.")
+        XCTAssertEqual(file.applied(to: "Sign off"), "Best wishes")
+        XCTAssertEqual(file.applied(to: "cube, cuddle"), "cube, cuddle")
+        XCTAssertEqual(file.names, ["kubectl", "Best wishes"])
     }
 
     func testTwoRecognizersMendEachOther() {
@@ -235,6 +281,37 @@ final class AgentsAndDictationTests: XCTestCase {
         XCTAssertEqual(DictatedText.withoutLoneStop("Sounds good."), "Sounds good")
         XCTAssertEqual(DictatedText.withoutLoneStop("Yes."), "Yes")
         for kept in ["Sounds very good.", "Is it?", "Go!", "Wait...", "The U.S.", "Yes. No.", "Yes", ""] { XCTAssertEqual(DictatedText.withoutLoneStop(kept), kept) }
+    }
+
+    func testSpokenMarksAndLists() {
+        XCTAssertEqual(DictatedText.tidy("Is it ready question mark, and then tell me."), "Is it ready? And then tell me.")
+        XCTAssertEqual(DictatedText.tidy("That is great exclamation mark"), "That is great!")
+        XCTAssertEqual(DictatedText.tidy("We are done full stop. next one"), "We are done. Next one")
+        XCTAssertEqual(DictatedText.tidy("We need three things. First, bread. Second, some milk. Third, eggs."), "We need three things.\n1. Bread.\n2. Some milk.\n3. Eggs.")
+        XCTAssertEqual(DictatedText.tidy("One, call the bank. Two, pay the rent. Three, book the flight."), "1. Call the bank.\n2. Pay the rent.\n3. Book the flight.")
+        // As recognizers wrote them.
+        XCTAssertEqual(DictatedText.tidy("We need three things, first, bread, second, some milk, third, eggs."), "We need three things.\n1. Bread.\n2. Some milk.\n3. Eggs.")
+        XCTAssertEqual(DictatedText.tidy("1. Called the bank, 2. Pay the rent, 3. Book the flight."), "1. Called the bank.\n2. Pay the rent.\n3. Book the flight.")
+        XCTAssertEqual(DictatedText.tidy("We need 3 things. First, bread, second, some milk. Third eggs."), "We need 3 things.\n1. Bread.\n2. Some milk.\n3. Eggs.")
+        XCTAssertEqual(DictatedText.tidy("That is great news exclamation Mark."), "That is great news!")
+        // About the marks, or not a list.
+        for kept in ["Put a question mark there.", "The car came to a full stop.", "Add the exclamation mark, please.", "What does this question mark mean?", "Type a period and a comma.",
+                     "First, call the bank. Second, pay the rent.", "One, two, three, go!", "The first one was good. The second one was bad. The third one was fine.",
+                     "First we wait. Then we go. Third time lucky.", "One day it rained. Two days later it stopped. Three weeks passed.",
+                     "The first one was good, the second one was bad, the third one was fine.", "The 1st one was good. The 2nd one was bad. The 3rd one was fine.",
+                     "Version 1. 2. 3. are out.", "It costs 1. 2. or 3. dollars."] {
+            XCTAssertEqual(DictatedText.tidy(kept), kept, kept)
+        }
+    }
+
+    func testMessagesAndWhereTheyGo() {
+        XCTAssertEqual(DictatedText.asMessage("I'll be there at six."), "I'll be there at six")
+        XCTAssertEqual(DictatedText.asMessage("Running late. See you at six."), "Running late. See you at six")
+        for kept in ["Are you coming?", "On my way!", "Wait...", "One. Two. Three.", "First line.\nSecond line.", "No stop"] { XCTAssertEqual(DictatedText.asMessage(kept), kept) }
+        XCTAssertTrue(AppRules.isChat("com.tinyspeck.slackmacgap"))
+        XCTAssertTrue(AppRules.isChat("com.microsoft.teams2"))
+        XCTAssertFalse(AppRules.isChat("com.apple.TextEdit"))
+        XCTAssertFalse(AppRules.isChat("com.apple.Terminal"))
     }
 
     func testGoingOnInTheMiddleOfASentence() {

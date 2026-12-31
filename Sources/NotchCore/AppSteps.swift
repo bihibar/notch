@@ -48,6 +48,12 @@ public enum AppRules {
             .contains { bundle.lowercased().hasPrefix($0.lowercased()) }
     }
 
+    /// Where what's typed is a message to someone.
+    public static func isChat(_ bundle: String) -> Bool {
+        ["com.tinyspeck.slackmacgap", "com.hnc.Discord", "com.apple.MobileSMS", "net.whatsapp.WhatsApp", "ru.keepcoder.Telegram", "org.telegram.desktop",
+         "org.whispersystems.signal-desktop", "com.microsoft.teams"].contains { bundle.lowercased().hasPrefix($0.lowercased()) }
+    }
+
     /// Where a line break runs what's before it.
     public static func isTerminal(_ bundle: String) -> Bool {
         ["com.apple.Terminal", "com.googlecode.iterm2", "dev.warp.", "com.mitchellh.ghostty", "net.kovidgoyal.kitty", "org.alacritty",

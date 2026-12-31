@@ -79,12 +79,7 @@ enum Programs {
     static func find(_ name: String) async -> (executable: String, path: String)? {
         if let known = known.withLock({ $0[name] }), FileManager.default.isExecutableFile(atPath: known.executable) { return known }
         let home = NSHomeDirectory()
-        let shell = ProcessInfo.processInfo.environment["SHELL"] ?? "/bin/zsh"
-        let mark = "notch-path:"
-        let result = await Command.run(shell, ["-lic", "echo; echo \"\(mark)$PATH\""], timeout: 8)
-        let found = result.output.split(separator: "\n").last { $0.hasPrefix(mark) }?.dropFirst(mark.count)
-        let usual = ["\(home)/.local/bin", "/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"]
-        let folders = (found?.split(separator: ":").map(String.init) ?? []) + usual
+        let folders = await terminalFolders() + ["\(home)/.local/bin", "/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"]
         // Codex also comes inside its own app.
         let extra = name == "claude" ? ["\(home)/.claude/local/claude"] : ["/Applications/Codex.app/Contents/Resources/codex"]
         guard let program = (folders.map { $0 + "/" + name } + extra).first(where: FileManager.default.isExecutableFile(atPath:)) else { return nil }
@@ -93,6 +88,22 @@ enum Programs {
         return place
     }
 
+    /// Asking takes a whole shell with everything the user has it do first, so everyone who wants to know within half a minute shares an answer.
+    private static func terminalFolders() async -> [String] {
+        let asked = shell.withLock { last in
+            if let last, Date().timeIntervalSince(last.at) < 30 { return last.answer }
+            let answer = Task {
+                let mark = "notch-path:"
+                let result = await Command.run(ProcessInfo.processInfo.environment["SHELL"] ?? "/bin/zsh", ["-lic", "echo; echo \"\(mark)$PATH\""], timeout: 8)
+                return result.output.split(separator: "\n").last { $0.hasPrefix(mark) }?.dropFirst(mark.count).split(separator: ":").map(String.init) ?? []
+            }
+            last = (answer, Date())
+            return answer
+        }
+        return await asked.value
+    }
+
+    private static let shell = OSAllocatedUnfairLock<(answer: Task<[String], Never>, at: Date)?>(initialState: nil)
     private static let known = OSAllocatedUnfairLock<[String: (executable: String, path: String)]>(initialState: [:])
 }
 
@@ -111,7 +122,13 @@ enum Command {
                 process.standardError = input == nil ? pipe : FileHandle.nullDevice
                 if !environment.isEmpty { process.environment = ProcessInfo.processInfo.environment.merging(environment) { $1 } }
                 process.currentDirectoryURL = directory
+                let printed = OSAllocatedUnfairLock(initialState: Data()), ended = DispatchSemaphore(value: 0)
+                pipe.fileHandleForReading.readabilityHandler = { handle in
+                    let data = handle.availableData
+                    if data.isEmpty { handle.readabilityHandler = nil; ended.signal() } else { printed.withLock { $0 += data } }
+                }
                 do { try process.run() } catch {
+                    pipe.fileHandleForReading.readabilityHandler = nil
                     continuation.resume(returning: (false, error.localizedDescription))
                     return
                 }
@@ -122,12 +139,18 @@ enum Command {
                         try? source.fileHandleForWriting.close()
                     }
                 }
-                let limit = DispatchWorkItem { process.terminate() }
+                let limit = DispatchWorkItem {
+                    process.terminate()
+                    // Not everything stops when it's asked to.
+                    DispatchQueue.global().asyncAfter(deadline: .now() + 2) { if process.isRunning { kill(process.processIdentifier, SIGKILL) } }
+                }
                 DispatchQueue.global().asyncAfter(deadline: .now() + timeout, execute: limit)
-                let data = (try? pipe.fileHandleForReading.readToEnd()) ?? Data()
                 process.waitUntilExit()
                 limit.cancel()
-                let text = String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+                // Something it started can go on in the background and hold on to its output for good.
+                _ = ended.wait(timeout: .now() + 1)
+                pipe.fileHandleForReading.readabilityHandler = nil
+                let text = String(decoding: printed.withLock { $0 }, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
                 continuation.resume(returning: (process.terminationStatus == 0, text))
             }
         }

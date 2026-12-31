@@ -76,13 +76,20 @@ final class LiveListener {
         observer = NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self, self.locale != nil else { return }
-                self.engine.inputNode.removeTap(onBus: 0)
-                try? self.startEngine()
+                self.restart()
             }
         }
         let timer = Timer(timeInterval: 0.05, repeats: true) { [weak self] _ in MainActor.assumeIsolated { self?.check() } }
         RunLoop.main.add(timer, forMode: .common)
         self.timer = timer
+    }
+
+    /// They can take a moment until they're really there.
+    private func restart(tries: Int = 8) {
+        guard locale != nil else { return }
+        engine.inputNode.removeTap(onBus: 0)
+        guard (try? startEngine()) == nil, tries > 0 else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) { [weak self] in self?.restart(tries: tries - 1) }
     }
 
     func stop() {

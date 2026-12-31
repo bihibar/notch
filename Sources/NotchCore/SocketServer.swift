@@ -84,15 +84,20 @@ public final class SocketServer: @unchecked Sendable {
 /// Splits a byte stream into lines.
 public struct LineBuffer: Sendable {
     private var buffer = Data()
+    /// No line ends before this. A picture is a single line of megabytes that comes in small pieces, and looking through all of it again for each takes seconds.
+    private var searched = 0
     public init() {}
 
     public mutating func add(_ data: Data) -> [Data] {
         buffer.append(data)
-        var lines: [Data] = []
-        while let newline = buffer.firstIndex(of: 0x0A) {
-            lines.append(Data(buffer[buffer.startIndex..<newline]))
-            buffer = Data(buffer[buffer.index(after: newline)...])
+        var lines: [Data] = [], start = buffer.startIndex, from = start + searched
+        while let newline = buffer[from...].firstIndex(of: 0x0A) {
+            lines.append(Data(buffer[start..<newline]))
+            start = newline + 1
+            from = start
         }
+        if !lines.isEmpty { buffer = Data(buffer[start...]) }
+        searched = buffer.count
         return lines
     }
 }

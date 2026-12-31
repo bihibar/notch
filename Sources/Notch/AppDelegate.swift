@@ -340,7 +340,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         overlay?.hold(panel)
     }
 
-    func applicationWillTerminate(_ notification: Notification) { model.assistant.endConversation() }
+    func applicationWillTerminate(_ notification: Notification) {
+        model.calls.keep()
+        model.assistant.endConversation()
+    }
 
     /// Never visible, but without it the text field has no Copy, Paste or Undo.
     private static func editMenu() -> NSMenu {

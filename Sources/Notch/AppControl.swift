@@ -238,7 +238,7 @@ final class AppControl {
             let (now, rows) = await Task.detached { (ChatWindow.current(in: pid), ChatWindow.rows(ids.first ?? "", name: title, in: pid)) }.value
             before = now
             for row in rows where open == nil {
-                row.press()
+                await Task.detached { row.press() }.value
                 open = await page(within: 1.2)
             }
         }
@@ -257,7 +257,7 @@ final class AppControl {
             }
         }
         // Whatever happens, the app shows what it showed before.
-        defer { before?.press() }
+        defer { if let before { Task.detached { before.press() } } }
         guard let open else { throw ToolError("The chat didn't open in \(host.name), so nothing was sent.") }
         guard let field = await wait(3, for: { open.field() }) else { throw ToolError("The chat's message field wasn't found, so nothing was sent.") }
         guard field.written.isEmpty else { throw ToolError("There's unfinished text in that chat, so nothing was sent.") }
@@ -684,7 +684,8 @@ final class AppControl {
             if await MessageFlow.wait(0.5, isThere) { return }
             throw ToolError("The field “\(item.label.prefix(40))” didn't take the focus, so nothing can be typed there yet.")
         }
-        if AXUIElementPerformAction(item.element, kAXPressAction as CFString) == .success { return }
+        // One that opens a dialog may not answer until that's closed again. It was pressed all the same.
+        if [.success, .cannotComplete].contains(AXUIElementPerformAction(item.element, kAXPressAction as CFString)) { return }
         if AXUIElementSetAttributeValue(item.element, kAXSelectedAttribute as CFString, kCFBooleanTrue) == .success { return }
         throw ToolError("“\(item.label.prefix(60))” can't be pressed. Try a keyboard shortcut.")
     }

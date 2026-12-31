@@ -89,7 +89,9 @@ public struct CallHearing: Codable, Equatable, Sendable {
         // In order, and each of their words is heard only once: the user may say the same word right after.
         var echoes: [Double: Double] = [:], next = 0
         for word in mine {
-            if let match = theirs[next...].firstIndex(where: { abs($0.start - word.start) < 0.9 && Likeness.of($0.text, word.text) >= 0.6 }) {
+            // Only those said at about the same time, or an hour's call would be gone through again for each word.
+            while next < theirs.count, theirs[next].start <= word.start - 0.9 { next += 1 }
+            if let match = theirs[next...].prefix(while: { $0.start < word.start + 0.9 }).firstIndex(where: { abs($0.start - word.start) < 0.9 && Likeness.of($0.text, word.text) >= 0.6 }) {
                 echoes[word.start] = Likeness.of(theirs[match].text, word.text)
                 next = match + 1
             }

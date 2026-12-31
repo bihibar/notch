@@ -12,7 +12,7 @@ final class OtherAgents: @unchecked Sendable {
     private let openCode = home + "/.local/share/opencode/opencode.db", t3 = home + "/.t3/userdata/statev2.sqlite"
     /// Which agent each process is, if any. Never changes while it runs.
     private var kinds: [pid_t: (start: Date, agent: String?, isInEditor: Bool)] = [:]
-    private var watched: [pid_t: (state: AgentState, since: Date, work: UInt64, at: Date)] = [:]
+    private var watched: [pid_t: (state: AgentState, since: Date, work: UInt64, at: Date, drawn: timespec)] = [:]
     private var places: [pid_t: AgentPlace?] = [:]
     private var logs: [String: (start: CodexLog.Start, size: UInt64, state: AgentState, since: Date)] = [:]
     private var read: [String: (change: timespec, rows: [[String?]])] = [:]
@@ -146,7 +146,7 @@ final class OtherAgents: @unchecked Sendable {
         }
         guard !found.isEmpty else { watched = [:]; return [] }
         let now = Date()
-        var busy = Set<pid_t>(), typing = Set<pid_t>(), changing: [(pid_t, String, timespec)] = []
+        var busy = Set<pid_t>(), typing = Set<pid_t>(), changing: [(pid_t, String, timespec)] = [], drawn: [pid_t: timespec] = [:]
         for process in found {
             if process.terminal == -1 {
                 let work = Self.work(process.pid)
@@ -154,18 +154,22 @@ final class OtherAgents: @unchecked Sendable {
                 continue
             }
             guard let path = devname(process.terminal, S_IFCHR).map({ "/dev/" + String(cString: $0) }), let times = Self.times(path) else { continue }
-            if Self.age(times.st_atimespec, now) < 2 { typing.insert(process.pid) } else if Self.age(times.st_mtimespec, now) < 2 { changing.append((process.pid, path, times.st_mtimespec)) }
+            drawn[process.pid] = times.st_mtimespec
+            if Self.age(times.st_atimespec, now) < 2 { typing.insert(process.pid) } else if Self.age(times.st_mtimespec, now) < 2 {
+                // It was at work a moment ago and has drawn since, so there's no need to wait and see.
+                if let last = watched[process.pid], last.state == .working, now.timeIntervalSince(last.at) < 20, Self.differ(last.drawn, times.st_mtimespec) { busy.insert(process.pid) } else { changing.append((process.pid, path, times.st_mtimespec)) }
+            }
         }
         // One change can be anything. An agent at work keeps drawing.
         if !changing.isEmpty { usleep(700_000) }
-        for (pid, path, before) in changing where Self.times(path).map({ $0.st_mtimespec.tv_sec != before.tv_sec || $0.st_mtimespec.tv_nsec != before.tv_nsec }) == true { busy.insert(pid) }
+        for (pid, path, before) in changing where Self.times(path).map({ Self.differ($0.st_mtimespec, before) }) == true { busy.insert(pid) }
         let old = watched
         watched = [:]
         return found.map { process in
             let last = old[process.pid]
             let state: AgentState = busy.contains(process.pid) ? .working : typing.contains(process.pid) ? last?.state ?? .idle : last?.state == .working ? .done : last?.state ?? .idle
             let since = last?.state == state ? last!.since : last == nil && state == .idle ? process.start : now
-            watched[process.pid] = (state, since, process.terminal == -1 ? Self.work(process.pid) : 0, now)
+            watched[process.pid] = (state, since, process.terminal == -1 ? Self.work(process.pid) : 0, now, drawn[process.pid] ?? timespec())
             return AgentSession(id: "process-\(process.pid)", cwd: Self.folder(process.pid) ?? "", state: state, detail: Self.detail(state), since: since,
                                 pid: process.pid, agent: process.agent, place: place(process.pid))
         }
@@ -175,6 +179,8 @@ final class OtherAgents: @unchecked Sendable {
         var info = stat()
         return stat(path, &info) == 0 ? info : nil
     }
+
+    private static func differ(_ one: timespec, _ other: timespec) -> Bool { one.tv_sec != other.tv_sec || one.tv_nsec != other.tv_nsec }
 
     private static func age(_ time: timespec, _ now: Date) -> Double { now.timeIntervalSince1970 - Double(time.tv_sec) - Double(time.tv_nsec) / 1e9 }
 

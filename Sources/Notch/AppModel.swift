@@ -58,7 +58,7 @@ final class AppModel {
     private let samplerQueue = DispatchQueue(label: "usage", qos: .utility)
     @ObservationIgnored private var watcher: DispatchSourceFileSystemObject?
     @ObservationIgnored private var timer: Timer?
-    @ObservationIgnored private var ring: Timer?
+    @ObservationIgnored private var ring: DispatchSourceTimer?
     @ObservationIgnored private var toolSocket: SocketServer?
     @ObservationIgnored private lazy var actions = MacActions(model: self)
     @ObservationIgnored private(set) lazy var memory = Memory(directory: store.directory.deletingLastPathComponent())
@@ -281,7 +281,7 @@ final class AppModel {
     }
 
     func sendReply() {
-        let text = reply.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        let written = reply, text = written.split(whereSeparator: \.isWhitespace).joined(separator: " ")
         guard !text.isEmpty, var current = chat, let host = current.host, current.state != .sending else { return }
         current.state = .sending
         chat = current
@@ -291,8 +291,9 @@ final class AppModel {
                 if chat?.session.id == current.session.id {
                     chat?.sent = text
                     chat?.state = .sent
+                    // Unless there's something else in the field by now.
+                    if reply == written { reply = "" }
                 }
-                reply = ""
             } catch {
                 if chat?.session.id == current.session.id { chat?.state = .failed((error as? ToolError)?.message ?? error.localizedDescription) }
             }
@@ -451,13 +452,14 @@ final class AppModel {
 
     private func saveTimers() {
         UserDefaults.standard.set(try? JSONEncoder().encode(timers), forKey: "timers")
-        ring?.invalidate()
+        ring?.cancel()
         ring = nil
         guard let next = timers.first else { return }
-        let timer = Timer(fire: next.end, interval: 0, repeats: false) { [weak self] _ in
-            MainActor.assumeIsolated { self?.timerEnded() }
-        }
-        RunLoop.main.add(timer, forMode: .common)
+        // By the clock on the wall. Other timers stand still while the Mac sleeps, and an alarm would be late by a whole night.
+        let timer = DispatchSource.makeTimerSource(queue: .main)
+        timer.schedule(wallDeadline: .now() + next.end.timeIntervalSinceNow)
+        timer.setEventHandler { [weak self] in MainActor.assumeIsolated { self?.timerEnded() } }
+        timer.resume()
         ring = timer
     }
 

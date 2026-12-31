@@ -40,7 +40,8 @@ struct AskView: View {
     private func view(of message: AssistantModel.Message) -> some View {
         let isLast = message.id == assistant.messages.last?.id
         let pick: ((String) -> Void)? = isLast && !isBusy ? { assistant.pick($0) } : nil
-        return MessageView(message: message, isWhole: !isLast || !isBusy, pick: pick)
+        let isWhole = !isLast || !isBusy
+        return MessageView(message: message, drawing: message.isUser ? Drawing("") : assistant.drawing(of: message, isWhole: isWhole), isWhole: isWhole, pick: pick).equatable()
     }
 
     private var conversation: some View {
@@ -155,16 +156,22 @@ private struct VoiceView: View {
     }
 }
 
-private struct MessageView: View {
+private struct MessageView: View, Equatable {
     let message: AssistantModel.Message
+    let drawing: Drawing
     let isWhole: Bool
     let pick: ((String) -> Void)?
     /// When it came on screen, such as after talking.
     @State private var wasWhole: Bool
 
-    init(message: AssistantModel.Message, isWhole: Bool, pick: ((String) -> Void)?) {
-        (self.message, self.isWhole, self.pick) = (message, isWhole, pick)
+    init(message: AssistantModel.Message, drawing: Drawing, isWhole: Bool, pick: ((String) -> Void)?) {
+        (self.message, self.drawing, self.isWhole, self.pick) = (message, drawing, isWhole, pick)
         _wasWhole = State(initialValue: isWhole)
+    }
+
+    /// Older messages stay as they are while the last one grows. What picking does never changes, only whether it's possible.
+    nonisolated static func == (old: Self, new: Self) -> Bool {
+        old.message == new.message && old.isWhole == new.isWhole && (old.pick == nil) == (new.pick == nil)
     }
 
     var body: some View {
@@ -180,7 +187,7 @@ private struct MessageView: View {
             .padding(.leading, 48)
             .frame(maxWidth: .infinity, alignment: .trailing)
         } else {
-            DrawingView(drawing: Drawing(message.text, isComplete: isWhole), mayCenter: false, isOld: wasWhole, pick: pick)
+            DrawingView(drawing: drawing, mayCenter: false, isOld: wasWhole, pick: pick)
         }
     }
 }

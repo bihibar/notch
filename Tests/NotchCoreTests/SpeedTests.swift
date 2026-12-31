@@ -107,3 +107,36 @@ final class MessageFlowTests: XCTestCase {
         XCTAssertTrue(app.sent.isEmpty)
     }
 }
+
+final class ReadingWhileItArrivesTests: XCTestCase {
+    /// However an answer is cut up, it's drawn as if it had been read from the start each time.
+    func testAnAnswerInPieces() {
+        let whole = "Here's **what** changed\n\nstat: 31 h | Focus\nstat: 4 | Meetings\r\n- one 👩‍👩‍👧 thing\n- another\n\n```\ntable: Plan | Basic\ntable: Price | $10\npick: Ship | Wait\nDone, é as well."
+        for size in [1, 3, 7, 40] {
+            var reader = Drawing.Reader(), text = ""
+            for character in whole {
+                text.append(character)
+                guard text.count % size == 0 else { continue }
+                XCTAssertEqual(reader.drawing(of: text, isComplete: false), Drawing(text, isComplete: false))
+            }
+            XCTAssertEqual(reader.drawing(of: whole, isComplete: true), Drawing(whole))
+            XCTAssertEqual(reader.drawing(of: "Another one", isComplete: true), Drawing("Another one"))
+        }
+    }
+
+    func testLinesInPieces() {
+        var lines = LineBuffer()
+        XCTAssertEqual(lines.add(Data("on".utf8)), [])
+        XCTAssertEqual(lines.add(Data("e\ntwo\n\nthr".utf8)), [Data("one".utf8), Data("two".utf8), Data()])
+        XCTAssertEqual(lines.add(Data("ee".utf8)), [])
+        XCTAssertEqual(lines.add(Data("\n".utf8)), [Data("three".utf8)])
+        XCTAssertEqual(lines.add(Data("\n".utf8)), [Data()])
+    }
+
+    @MainActor func testTextWithoutLetters() {
+        XCTAssertTrue(MessageFlow.holds("Hello, there", "hello there"))
+        XCTAssertTrue(MessageFlow.holds(" 👍 ", "👍"))
+        XCTAssertFalse(MessageFlow.holds("", "👍"))
+        XCTAssertFalse(MessageFlow.holds("Reply to Rowan", "?"))
+    }
+}

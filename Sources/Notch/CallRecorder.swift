@@ -105,12 +105,17 @@ final class CallRecorder {
         restart?.cancel()
         restart = Task {
             try? await Task.sleep(for: .seconds(0.7))
-            guard !Task.isCancelled else { return }
-            tap = nil
-            engine.inputNode.removeTap(onBus: 0)
-            engine.stop()
-            try? startTap()
-            try? startMicrophone()
+            // Headphones can take a few seconds until they're really there, and one side of the call would be missing from then on.
+            var hasTap = false, hasMicrophone = false
+            while !Task.isCancelled, !(hasTap && hasMicrophone) {
+                if !hasTap { tap = nil; hasTap = (try? startTap()) != nil }
+                if !hasMicrophone {
+                    engine.inputNode.removeTap(onBus: 0)
+                    engine.stop()
+                    hasMicrophone = (try? startMicrophone()) != nil
+                }
+                if !(hasTap && hasMicrophone) { try? await Task.sleep(for: .seconds(1)) }
+            }
         }
     }
 }

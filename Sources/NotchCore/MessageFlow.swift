@@ -51,18 +51,17 @@ public enum MessageFlow {
             throw NotSent(reason: "There's an unfinished message in \(conversation) that must not be sent or lost.")
         }
         await app.type(text)
-        let wanted = squeeze(text)
-        guard await wait(1 * patience, { squeeze(app.focus().value).contains(wanted) }) else {
+        guard await wait(1 * patience, { holds(app.focus().value, text) }) else {
             throw NotSent(reason: "The text was typed in \(conversation) but couldn't be checked, so it wasn't sent. Look before typing again.")
         }
         try await app.approve(text, to: conversation)
         // The user may have moved on in the meantime.
-        guard app.title() == conversation, squeeze(app.focus().value).contains(wanted) else {
+        guard app.title() == conversation, holds(app.focus().value, text) else {
             throw NotSent(reason: "The window changed before sending. The text is typed but not sent.")
         }
         try app.key("return", [])
         let name = conversation.components(separatedBy: " - ")[0]
-        guard await wait(1 * patience, { !squeeze(app.focus().value).contains(wanted) }) else {
+        guard await wait(1 * patience, { !holds(app.focus().value, text) }) else {
             return "I pressed Return, but the message still seems to be in the field for \(name). Please check it."
         }
         return "Sent to \(name)."
@@ -93,8 +92,14 @@ public enum MessageFlow {
 
     private nonisolated static func squeeze(_ text: String) -> String { String(text.lowercased().filter { $0.isLetter || $0.isNumber }) }
 
-    /// Whether a field contains a text, however the app reformats it. Text without letters can't be compared.
-    public nonisolated static func holds(_ value: String, _ text: String) -> Bool { squeeze(value).contains(squeeze(text)) }
+    /// Whether a field contains a text, however the app reformats it.
+    public nonisolated static func holds(_ value: String, _ text: String) -> Bool {
+        let wanted = squeeze(text)
+        guard wanted.isEmpty else { return squeeze(value).contains(wanted) }
+        // "?" or an emoji has no letters, and nothing is in every field.
+        let signs = text.filter { !$0.isWhitespace }
+        return !signs.isEmpty && value.filter { !$0.isWhitespace }.contains(signs)
+    }
 
     public static func wait(_ seconds: Double, _ isReady: () -> Bool) async -> Bool {
         let end = Date().addingTimeInterval(seconds)

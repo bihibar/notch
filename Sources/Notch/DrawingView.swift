@@ -16,7 +16,7 @@ struct DrawingView: View {
         let isCentered = mayCenter && drawing.isStatement
         VStack(spacing: 18) {
             ForEach(Array(drawing.pieces.enumerated()), id: \.offset) { index, piece in
-                Forming(order: index, isThere: isOld) { PieceView(piece: piece, isCentered: isCentered, pick: pick) }
+                Forming(order: index, isThere: isOld) { PieceView(piece: piece, isCentered: isCentered, pick: pick).equatable() }
             }
         }
         .padding(.horizontal, PanelColumns.inset)
@@ -24,12 +24,15 @@ struct DrawingView: View {
     }
 }
 
-private struct PieceView: View {
+private struct PieceView: View, Equatable {
     let piece: Drawing.Piece
     let isCentered: Bool
     let pick: ((String) -> Void)?
 
     private var side: Alignment { isCentered ? .center : .leading }
+
+    /// What's there stays as it is while more is written below it.
+    nonisolated static func == (old: Self, new: Self) -> Bool { old.piece == new.piece && old.isCentered == new.isCentered && (old.pick == nil) == (new.pick == nil) }
 
     var body: some View {
         switch piece {

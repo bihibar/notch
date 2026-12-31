@@ -87,8 +87,13 @@ final class AssistantModel {
     private(set) var asked = ""
     /// The answer to it. It stays until they say something else.
     private(set) var drawing = Drawing("")
-    @ObservationIgnored private var reply = "" { didSet { drawing = Drawing(reply, isComplete: isWhole) } }
+    @ObservationIgnored private var reply = "" { didSet { drawing = reader.drawing(of: reply, isComplete: isWhole) } }
     @ObservationIgnored private var isWhole = true
+    @ObservationIgnored private var reader = Drawing.Reader()
+    /// Of the chat, by message. Each piece of an answer that arrives draws the page again, and only the last one has anything new.
+    @ObservationIgnored private var readers: [UUID: Drawing.Reader] = [:]
+
+    func drawing(of message: Message, isWhole: Bool) -> Drawing { readers[message.id, default: Drawing.Reader()].drawing(of: message.text, isComplete: isWhole) }
     /// What it's drawing. Stays from one piece to the next, so the line that says so doesn't flicker.
     private var making: String?
     /// What it's doing, in words, until all of the answer is there.
@@ -194,6 +199,7 @@ final class AssistantModel {
         permission = nil
         untold = []
         messages = []
+        readers = [:]
     }
 
     private func stopProcess() {
@@ -607,7 +613,7 @@ final class AssistantModel {
         }
         guard let answer = messages.last, !answer.isUser else { return }
         if isInCall { show(answer.text, isWhole: !isAnswering) }
-        if isAnswering, let next = (isInCall ? drawing : Drawing(answer.text, isComplete: false)).next, next != making { making = next }
+        if isAnswering, let next = (isInCall ? drawing : drawing(of: answer, isWhole: false)).next, next != making { making = next }
     }
 
     private func finishAnswer() {

@@ -42,8 +42,10 @@ final class LiveCall: ObservableObject {
     func finish() async -> CallHearing? {
         myStream.finish()
         theirStream.finish()
+        var isLate = false
         let limit = Task { [myStream, theirStream] in
             try await Task.sleep(for: .seconds(6))
+            isLate = true
             myStream.cancel()
             theirStream.cancel()
         }
@@ -52,7 +54,8 @@ final class LiveCall: ObservableObject {
         limit.cancel()
         tentative = ["", ""]
         refresh()
-        return isWhole ? heard : nil
+        // Cut short, it only looks whole, and the recording still has the rest.
+        return isWhole && !isLate ? heard : nil
     }
 
     private func follow(_ stream: SpeechStream, isUser: Bool) -> Task<Bool, Never> {
@@ -81,11 +84,25 @@ final class LiveCall: ObservableObject {
         if tentative[1] != theirs { theirs = tentative[1] }
     }
 
+    /// One at a time, and away from the main thread: finding out who talks goes through all of the call so far.
+    private var isRefreshing = false, refreshesAgain = false
+
     private func refresh() {
+        guard !isRefreshing else { refreshesAgain = true; return }
+        isRefreshing = true
         Task {
-            let names = (await speakers?.soFar() ?? SpeakerNames()).learned(theirs: heard.theirs, mine: heard.mine)
-            settle(names)
-            let all = done + lines(of: recent, names)
+            defer { isRefreshing = false; if refreshesAgain { refreshesAgain = false; refresh() } }
+            let seen = await speakers?.soFar() ?? SpeakerNames(), heard = heard, recent = recent
+            let new = await Task.detached(priority: .userInitiated) {
+                let names = seen.learned(theirs: heard.theirs, mine: heard.mine)
+                guard let cut = Self.cut(recent) else { return (names: names, cut: 0.0, done: [CallTranscript.Line](), recent: Self.lines(of: recent, names)) }
+                return (names, cut, Self.lines(of: Self.part(recent) { $0 < cut }, names), Self.lines(of: Self.part(recent) { $0 >= cut }, names))
+            }.value
+            names = new.names
+            done += new.done
+            // More may have been said meanwhile.
+            if new.cut > 0 { self.recent = Self.part(self.recent) { $0 >= new.cut } }
+            let all = done + new.recent
             var shown: [Line] = []
             for line in all { shown.append(Line(id: shown.count, speaker: line.speaker, text: line.text, isMore: shown.last.map { $0.speaker == line.speaker } ?? false)) }
             if shown != lines { lines = shown }
@@ -93,16 +110,23 @@ final class LiveCall: ObservableObject {
         }
     }
 
-    private func settle(_ names: SpeakerNames) {
+    /// Everything so far, for when there's no time to wait for the last words.
+    func soFar(start: Date) -> [CallTranscript.Line] { Self.lines(of: heard, names, start: start) }
+    private var names = SpeakerNames()
+
+    /// Where what's done ends, once there's enough of it.
+    private nonisolated static func cut(_ recent: CallHearing) -> Double? {
         let end = max(recent.mine.last?.end ?? 0, recent.theirs.last?.end ?? 0), start = min(recent.mine.first?.start ?? end, recent.theirs.first?.start ?? end)
-        guard end - start > 240 else { return }
-        let cut = end - 120
-        done += lines(of: CallHearing(mine: recent.mine.filter { $0.start < cut }, theirs: recent.theirs.filter { $0.start < cut }), names)
-        recent = CallHearing(mine: recent.mine.filter { $0.start >= cut }, theirs: recent.theirs.filter { $0.start >= cut })
+        return end - start > 240 ? end - 120 : nil
     }
 
-    private func lines(of hearing: CallHearing, _ names: SpeakerNames) -> [CallTranscript.Line] {
-        CallHearing(mine: hearing.mine, theirs: hearing.theirs, turns: names.glimpses)
-            .lines(start: .distantPast, names: Dictionary(uniqueKeysWithValues: names.people.map { ($0, $0) }))
+    private nonisolated static func part(_ hearing: CallHearing, _ isIn: (Double) -> Bool) -> CallHearing {
+        CallHearing(mine: hearing.mine.filter { isIn($0.start) }, theirs: hearing.theirs.filter { isIn($0.start) })
+    }
+
+    private nonisolated static func lines(of hearing: CallHearing, _ names: SpeakerNames, start: Date = .distantPast) -> [CallTranscript.Line] {
+        let first = hearing.theirs.first?.start ?? 0, last = hearing.theirs.last?.end ?? 0
+        return CallHearing(mine: hearing.mine, theirs: hearing.theirs, turns: names.glimpses.filter { $0.end > first - 5 && $0.start < last + 5 })
+            .lines(start: start, names: Dictionary(uniqueKeysWithValues: names.people.map { ($0, $0) }))
     }
 }

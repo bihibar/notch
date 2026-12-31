@@ -91,7 +91,8 @@ final class CallsModel: ObservableObject {
             if isAutomatic { transcribe() }
         case .ended:
             isAsking = false
-            if case .transcribing = phase { stop() } else { phase = .none; problem = nil }
+            if case .transcribing = phase { stop() } else if !isWriting { phase = .none; problem = nil }
+            // Stopped by hand before, its notes are on their way.
         }
     }
 
@@ -155,6 +156,14 @@ final class CallsModel: ObservableObject {
         }
     }
 
+    /// Notch is quitting in the middle of a call. What was heard so far is kept, without notes.
+    func keep() {
+        guard #available(macOS 26.0, *), case .transcribing(let app, let start) = phase, let live = live as? LiveCall else { return }
+        var transcript = CallTranscript(app: app, start: start)
+        live.soFar(start: start).forEach { transcript.add($0) }
+        if transcript.isCall { _ = write(transcript, notes: nil) }
+    }
+
     /// Ends listening and writes the notes, whether or not the call goes on.
     func stop() {
         guard #available(macOS 26.0, *), case .transcribing(let app, let start) = phase, let recorder = recorder as? CallRecorder else { return }
@@ -180,10 +189,12 @@ final class CallsModel: ObservableObject {
         // Something to read right away. What takes longer replaces it.
         var quick = heard.map { [$0.mine, $0.theirs] } ?? []
         if quick.isEmpty { quick = await CallReader.quickWords(mine: recorder.mine, theirs: recorder.theirs, locale: locale) }
-        let names = names.learned(theirs: quick[1], mine: quick[0])
+        let names = await Task.detached { [quick] in names.learned(theirs: quick[1], mine: quick[0]) }.value
         var transcript = call
-        CallHearing(mine: quick[0], theirs: quick[1], turns: names.glimpses)
-            .lines(start: call.start, names: Dictionary(uniqueKeysWithValues: names.people.map { ($0, $0) })).forEach { transcript.add($0) }
+        let first = quick
+        await Task.detached {
+            CallHearing(mine: first[0], theirs: first[1], turns: names.glimpses).lines(start: call.start, names: Dictionary(uniqueKeysWithValues: names.people.map { ($0, $0) }))
+        }.value.forEach { transcript.add($0) }
         // Without anyone else, and outside a meeting, it was a voice note or a microphone test.
         guard transcript.isCall || isMeeting && !transcript.lines.isEmpty else {
             problem = "Nobody was heard on that call, so there are no notes."
@@ -191,8 +202,10 @@ final class CallsModel: ObservableObject {
             return
         }
         guard var note = write(transcript, notes: nil) else { problem = "The transcript couldn't be saved."; return }
+        // Moved to the Trash meanwhile, it stays there.
+        var isGone: Bool { !FileManager.default.fileExists(atPath: note.url.path) }
         func save(notes: String?) {
-            guard let better = write(transcript, notes: notes) else { return }
+            guard !isGone, let better = write(transcript, notes: notes) else { return }
             let old = note
             note = better
             if better != old { try? FileManager.default.removeItem(at: old.url); onMoved(old, better) }
@@ -220,7 +233,7 @@ final class CallsModel: ObservableObject {
             transcript = transcript.with(await CallReader.corrected(lines, terms: terms, ordinary: CallReader.ordinary(lines, language: language), staysHere: false, directory: directory))
             notes = await CallReader.notes(transcript.lines, staysHere: false, directory: directory)
             save(notes: notes)
-            if notes != nil { isReady(note, app: call.app) }
+            if notes != nil, !isGone { isReady(note, app: call.app) }
         }
         let better = await polished.value
         if !better.isEmpty {
@@ -228,13 +241,12 @@ final class CallsModel: ObservableObject {
             better.forEach { transcript.add($0) }
             let lines = transcript.cleaned
             transcript = transcript.with(await CallReader.corrected(lines, terms: terms, ordinary: CallReader.ordinary(lines, language: language), staysHere: staysHere, directory: directory))
-            // Moved to the Trash meanwhile, it stays there.
-            guard FileManager.default.fileExists(atPath: note.url.path) else { return }
             save(notes: notes)
         }
-        guard notes == nil else { return }
+        guard notes == nil, !isGone else { return }
         if phase == .writing(app: call.app) { step = .notes }
         if transcript.plainText.count > 200, let notes = await CallReader.notes(transcript.lines, staysHere: staysHere, directory: directory) { save(notes: notes) }
+        guard !isGone else { return }
         isReady(note, app: call.app)
     }
 

@@ -66,11 +66,14 @@ final class AIConnection {
         onChange()
     }
 
-    func look() async {
+    /// `isNew` leaves out those that are connected already.
+    func look(isNew: Bool = false) async {
         guard !isLooking else { return }
         isLooking = true
         defer { isLooking = false }
-        async let claude = AI.claude.look(), chatGPT = AI.chatGPT.look()
+        let old = isNew ? states : [:]
+        @Sendable func state(of ai: AI) async -> AI.State { old[ai] == .connected ? .connected : await ai.look() }
+        async let claude = state(of: .claude), chatGPT = state(of: .chatGPT)
         let new = [AI.claude: await claude, .chatGPT: await chatGPT]
         if new != states { states = new }
         // The one that works, if only one does.

@@ -103,10 +103,15 @@ public struct Drawing: Equatable, Sendable {
     /// `isComplete` is false while more is on its way. A line is held back until it's whole, and so is a group that could still get more of its
     /// kind. Only a sentence is shown as it's written. Apart from that, what's shown never changes.
     public init(_ source: String, isComplete: Bool = true) {
-        var lines = source.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+        // Swift takes a Windows line ending for one character of its own.
+        var lines = source.split(omittingEmptySubsequences: false) { $0 == "\n" || $0 == "\r\n" }.map(String.init)
         let last = isComplete ? nil : lines.popLast()
         for line in lines { add(line) }
-        guard let last else { return }
+        if let last { end(last) }
+    }
+
+    /// The line that's still being written.
+    private mutating func end(_ last: String) {
         let start = last.trimmingCharacters(in: .whitespaces)
         if let first = start.split(separator: " ").first, start.contains(" "), first.first?.isLetter == true, !first.contains(":") {
             // The end of it may be half a word, but it's in the right place.
@@ -117,6 +122,35 @@ public struct Drawing: Equatable, Sendable {
         guard let group = pieces.last, group.canGrow else { return }
         pieces.removeLast()
         if next == nil { next = group.making }
+    }
+
+    /// Everything up to the last whole line, and more of the same answer to add to it.
+    private init(whole: Drawing, rest: Substring, isComplete: Bool) {
+        self = whole
+        if isComplete { add(String(rest)) } else { end(String(rest)) }
+    }
+
+    /// Reads an answer while it's written. A line that's whole never changes any more, so only what's new is read.
+    public struct Reader: Sendable {
+        private var source = "", read = 0, whole = Drawing("")
+        private var last: (isComplete: Bool, drawing: Drawing)?
+        public init() {}
+
+        public mutating func drawing(of text: String, isComplete: Bool) -> Drawing {
+            if let last, last.isComplete == isComplete, text == source { return last.drawing }
+            if !text.utf8.starts(with: source.utf8.prefix(read)) { (read, whole) = (0, Drawing("")) }
+            source = text
+            var rest = text[text.utf8.index(text.startIndex, offsetBy: read)...]
+            while let end = rest.utf8.firstIndex(of: 0x0A) {
+                let line = rest[..<end]
+                whole.add(String(line.utf8.last == 0x0D ? line.dropLast() : line))
+                rest = rest[text.utf8.index(after: end)...]
+            }
+            read = text.utf8.distance(from: text.startIndex, to: rest.startIndex)
+            let drawing = Drawing(whole: whole, rest: rest, isComplete: isComplete)
+            last = (isComplete, drawing)
+            return drawing
+        }
     }
 
     private static func making(_ name: String) -> String? {

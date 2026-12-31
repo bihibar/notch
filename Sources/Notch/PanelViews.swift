@@ -59,7 +59,9 @@ enum AppIcon {
         guard let whole = bitmap(side, { icon.draw(in: $0) }) else { return icon }
         // Icons have a margin for their shadow, not all the same. Without it they line up with everything else.
         var left = side, right = -1, top = side, bottom = -1
-        for y in 0..<side { for x in 0..<side where whole.colorAt(x: x, y: y).map({ $0.alphaComponent > 0.6 }) == true { left = min(left, x); right = max(right, x); top = min(top, y); bottom = max(bottom, y) } }
+        guard let pixels = whole.bitmapData else { return icon }
+        // Straight from memory: asking for each color by itself takes a hundred times longer, with the panel waiting.
+        for y in 0..<side { for x in 0..<side where pixels[y * whole.bytesPerRow + x * 4 + 3] > 153 { left = min(left, x); right = max(right, x); top = min(top, y); bottom = max(bottom, y) } }
         guard right > left, bottom > top else { return icon }
         let size = CGFloat(max(right - left, bottom - top) + 1)
         let from = NSRect(x: CGFloat(left + right + 1) / 2 - size / 2, y: CGFloat(side) - CGFloat(top + bottom + 1) / 2 - size / 2, width: size, height: size)
@@ -652,8 +654,11 @@ struct SettingsPage: View {
             .task(id: isShown) {
                 while isShown, !Task.isCancelled {
                     await model.ai.look()
-                    // While something is still to be set up, it happens in another window.
-                    try? await Task.sleep(for: .seconds(model.ai.states.values.contains { $0 != .connected } ? 3 : 30))
+                    // What's still to be set up is, in another window. The rest can wait.
+                    for _ in 0..<10 where !Task.isCancelled {
+                        try? await Task.sleep(for: .seconds(3))
+                        await model.ai.look(isNew: true)
+                    }
                 }
             }
             if !model.appList.isEmpty {

@@ -140,11 +140,15 @@ enum CallReader {
 
     /// The words in the transcript that are in the dictionary, so a name isn't suspected in them.
     @MainActor
-    static func ordinary(_ lines: [CallTranscript.Line], language: String) -> Set<String> {
+    static func ordinary(_ lines: [CallTranscript.Line], language: String) async -> Set<String> {
         let checker = NSSpellChecker.shared
-        return Set(lines.flatMap { $0.text.lowercased().split { !$0.isLetter && $0 != "'" && $0 != "’" }.map(String.init) }).filter {
-            checker.checkSpelling(of: $0, startingAt: 0, language: language, wrap: false, inSpellDocumentWithTag: 0, wordCount: nil).location == NSNotFound
+        var found: Set<String> = []
+        for (index, word) in Set(lines.flatMap { $0.text.lowercased().split { !$0.isLetter && $0 != "'" && $0 != "’" }.map(String.init) }).enumerated() {
+            if checker.checkSpelling(of: word, startingAt: 0, language: language, wrap: false, inSpellDocumentWithTag: 0, wordCount: nil).location == NSNotFound { found.insert(word) }
+            // It only works on the main thread, and an hour has thousands of words. The panel gets its turn in between.
+            if index % 20 == 19 { try? await Task.sleep(for: .milliseconds(1)) }
         }
+        return found
     }
 
     /// The connected AI writes them, unless the transcript has to stay on this Mac or it can't be reached.

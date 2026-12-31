@@ -198,87 +198,87 @@ final class AppControl {
         }
     }
 
-    private static func minimizedWindows(of app: NSRunningApplication) -> [AXUIElement] {
-        var windows: CFTypeRef?
-        AXUIElementCopyAttributeValue(AXUIElementCreateApplication(app.processIdentifier), kAXWindowsAttribute as CFString, &windows)
-        return (windows as? [AXUIElement] ?? []).filter {
-            var value: CFTypeRef?
-            return AXUIElementCopyAttributeValue($0, kAXMinimizedAttribute as CFString, &value) == .success && value as? Bool == true
-        }
-    }
-
-    /// Puts what the user wrote into a session's own message field and sends it. Only for the user's own typing: the assistant has no way
-    /// to call this, and stays out of these apps.
+    /// Puts what the user wrote into a session's own message field and sends it, while its app stays behind whatever is in front. Only for
+    /// the user's own typing: the assistant has no way to call this, and stays out of these apps.
     func reply(_ text: String, in host: SessionHost) async throws {
         guard Permission.accessibility.isGranted else {
             Permission.accessibility.openSettings()
             throw ToolError(Permission.accessibility.reason)
         }
-        // Its app is only needed for the moment it takes to type, and goes back to where it was.
-        let before = NSWorkspace.shared.frontmostApplication, wasHidden = host.app?.isHidden == true, minimized = host.app.map(Self.minimizedWindows) ?? []
-        defer {
-            if let app = host.app, app != before {
-                minimized.forEach { AXUIElementSetAttributeValue($0, kAXMinimizedAttribute as CFString, kCFBooleanTrue) }
-                before?.activate()
-                if wasHidden { app.hide() }
-            }
-        }
-        await host.show()
-        var found: NSRunningApplication?
-        guard await MessageFlow.wait(4, { found = host.app; return found?.isActive == true }), let app = found else {
-            throw ToolError("\(host.name) didn't come to the front, so nothing was sent.")
-        }
+        guard let app = host.app else { throw ToolError("\(host.name) isn't open, so nothing was sent.") }
+        let ids = host.ids, title = host.title, pid = app.processIdentifier
         Self.wake(app)
-        let pid = app.processIdentifier
-        var hasPicked = false
-        /// The message field, once the right chat is showing.
-        func field() async -> AXUIElement? {
-            if case .thread(_, let title) = host {
-                let items = await Task.detached { Self.read(pid, limit: 1.5, linesLimit: 4000).items }.value
-                // Its name in the list, pressed once. It's open when the name is there a second time, over the chat.
-                let same = items.filter { $0.label.contains(title) }
-                if !hasPicked, let row = same.first(where: { $0.role != "AXTextArea" }) {
-                    hasPicked = true
-                    AXUIElementPerformAction(row.element, kAXPressAction as CFString)
-                    return nil
-                }
-                let shown = Self.window(of: AXUIElementCreateApplication(pid)).flatMap { Self.text($0, kAXTitleAttribute) } ?? ""
-                let lines = await Task.detached { Self.read(pid, limit: 1.5, linesLimit: 4000).lines.filter { $0.contains(title) }.count }.value
-                guard hasPicked, shown.contains(title) || lines > 1 else { return nil }
-                let fields = items.filter { $0.role == "AXTextArea" }
-                return fields.count == 1 ? fields[0].element : nil
-            }
-            if case .claude(_, let title) = host {
-                let shown = Self.window(of: AXUIElementCreateApplication(pid)).flatMap { Self.text($0, kAXTitleAttribute) } ?? ""
-                guard shown.contains(title) else { return nil }
-            }
-            let fields = await Task.detached { Self.read(pid, limit: 1.5, linesLimit: 4000).items.filter { $0.role == "AXTextArea" } }.value
-            let own = fields.filter { item in
-                let name = Self.text(item.element, kAXDescriptionAttribute) ?? ""
-                if case .conductor = host { return name.hasPrefix("What do you want to work on") || ChatFinder.isMessageField(name) || fields.count == 1 }
-                return name == "Prompt"
-            }
-            // With several chats side by side, the one just opened has the focus.
-            if own.count > 1, let focus = Self.focus(of: app) { return own.first { CFEqual($0.element, focus) }?.element }
-            return own.first?.element
+        /// Looks off the main thread, since a busy app can take its time to answer.
+        func wait<Found: Sendable>(_ seconds: Double, for look: @escaping @Sendable () -> Found?) async -> Found? {
+            await Task.detached {
+                let end = Date().addingTimeInterval(seconds)
+                repeat {
+                    if let found = look() { return found }
+                    try? await Task.sleep(for: .milliseconds(20))
+                } while Date() < end
+                return nil
+            }.value
         }
-        var target: AXUIElement?
-        let start = Date()
-        while target == nil, Date().timeIntervalSince(start) < 4 {
-            target = await field()
-            if target == nil { try await Task.sleep(for: .seconds(0.1)) }
+        /// Its page, once the right chat is on it.
+        func page(within seconds: Double) async -> ChatWindow? { await wait(seconds) { ChatWindow.find(ids, in: pid) } }
+        let front = NSWorkspace.shared.frontmostApplication
+        var isLifted = false
+        /// Some apps stop describing a window that's completely covered. Then it has to come up for a moment, and only then.
+        func lift() async {
+            guard !isLifted, !app.isActive else { return }
+            isLifted = true
+            app.activate()
+            _ = await MessageFlow.wait(1) { app.isActive }
         }
-        guard let target else { throw ToolError("The chat's message field wasn't found, so nothing was sent.") }
-        let old = (Self.text(target, kAXValueAttribute) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        guard old.isEmpty else { throw ToolError("There's unfinished text in that chat, so nothing was sent.") }
-        releaseKeyboard()
-        try await press(Item(element: target, role: "AXTextArea", label: "message", actions: true), in: app)
+        defer { if isLifted, app.isActive { front?.activate() } }
+        var open = await page(within: 0), before: ChatWindow.Element?
+        if open == nil {
+            // An app that nothing has read yet needs a moment to describe itself.
+            _ = await wait(1.5) { ChatWindow.pages(pid).isEmpty ? nil : true }
+            let (now, rows) = await Task.detached { (ChatWindow.current(in: pid), ChatWindow.rows(ids.first ?? "", name: title, in: pid)) }.value
+            before = now
+            for row in rows where open == nil {
+                row.press()
+                open = await page(within: 1.2)
+            }
+        }
+        if open == nil {
+            // Not in its list. A link always gets there, but brings the app up, so the one that was in front goes right back.
+            guard host.openBehind() else { throw ToolError("The chat wasn't found in \(host.name), so nothing was sent.") }
+            let end = Date().addingTimeInterval(4)
+            while open == nil, Date() < end {
+                if front != app, app.isActive { front?.activate() }
+                open = await page(within: 0)
+                if open == nil { try? await Task.sleep(for: .milliseconds(10)) }
+            }
+            if front != app {
+                _ = await MessageFlow.wait(0.4) { app.isActive }
+                if app.isActive { front?.activate() }
+            }
+        }
+        // Whatever happens, the app shows what it showed before.
+        defer { before?.press() }
+        guard let open else { throw ToolError("The chat didn't open in \(host.name), so nothing was sent.") }
+        guard let field = await wait(3, for: { open.field() }) else { throw ToolError("The chat's message field wasn't found, so nothing was sent.") }
+        guard field.written.isEmpty else { throw ToolError("There's unfinished text in that chat, so nothing was sent.") }
+        func focus() async -> Bool { await wait(1, for: { field.focus(); return field.isFocused ? true : nil }) != nil }
+        var isReady = await focus()
+        if !isReady { await lift(); isReady = await focus() }
+        guard isReady else { throw ToolError("The chat's field couldn't be used, so nothing was sent.") }
         await send(text, to: app)
-        guard await MessageFlow.wait(1.5, { MessageFlow.holds(self.written(app, typedToo: false), text) }) else {
+        func arrived() async -> Bool { await wait(1.5, for: { MessageFlow.holds(field.written, text) ? true : nil }) != nil }
+        var isThere = await arrived()
+        if !isThere { await lift(); isThere = await arrived() }
+        guard isThere else {
             throw ToolError("The text didn't arrive in the chat's field, so nothing was sent.")
         }
+        // The user may have gone to another chat in the meantime.
+        guard await page(within: 0) != nil else { throw ToolError("Another chat was opened in \(host.name), so nothing was sent.") }
         try press("return", [], in: app)
-        guard await MessageFlow.wait(2, { !MessageFlow.holds(self.written(app, typedToo: false), text) }) else {
+        func left() async -> Bool { await wait(1.5, for: { MessageFlow.holds(field.written, text) ? nil : true }) != nil }
+        var isSent = await left()
+        if !isSent { await lift(); isSent = await left() }
+        guard isSent else {
             throw ToolError("The text is in the chat's field, but it didn't send.")
         }
     }

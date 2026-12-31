@@ -1,4 +1,5 @@
 import AppKit
+import NotchCore
 import SwiftUI
 
 /// What everything hangs in: the notch, which grows to hold the panel.
@@ -73,7 +74,38 @@ final class PanelShell: NSView {
     /// The notch, with room for status on both sides.
     private var closed: Outline {
         let half = model.notchSize.width / 2 + model.wingWidth * (1 - tucked)
+        guard model.hasNotch else { return tab }
         return Outline(left: bounds.midX - half, right: bounds.midX + half, height: model.collapsedSize.height, radius: closedRadius)
+    }
+
+    /// Without a notch: what's beside it hangs from the top edge, or nothing at all until the pointer comes near.
+    private var tab: Outline {
+        let pull = magnet.pull, middle = bounds.midX + 14 * magnet.side * pull, full = model.collapsedSize.height + 8 * pull
+        guard model.wingWidth == 0 else {
+            let half = model.collapsedSize.width / 2 - model.wingWidth * tucked + 5 * pull
+            return Outline(left: middle - half, right: middle + half, height: full, radius: closedRadius + 3 * pull)
+        }
+        let half = 46 + 24 * pull, height = full * pull
+        return Outline(left: middle - half, right: middle + half, height: height, radius: min(closedRadius + 3 * pull, height / 2))
+    }
+
+    private var magnet = Magnet()
+
+    /// The pointer moved near it, or away again.
+    func attract(_ new: Magnet) {
+        guard new != magnet else { return }
+        let isLeaving = new.pull < magnet.pull
+        magnet = new
+        guard !isOpen else { return }
+        edges.go(to: closed, over: isLeaving ? 0.42 : 0.3, lean: 0, bounce: isLeaving ? 0 : 0.3)
+        play()
+    }
+
+    /// The status moves down with the tab, to stay in its middle, and is back at the top once the panel is open.
+    private func drop(in outline: Outline) -> CGFloat {
+        guard !model.hasNotch else { return 0 }
+        let more = outline.height - model.notchSize.height, way = max(0, min(1, (more - 8) / 90))
+        return more <= 0 ? more / 2 : min(8, more) / 2 * (1 - way * way * (3 - 2 * way))
     }
 
     private var open: Outline {
@@ -111,9 +143,17 @@ final class PanelShell: NSView {
         tucks += 1
         appear()
         let wasGone = stage.isHidden, current = closings
-        still { glass.isHidden = false; fit(open) }
-        edges.go(to: open, over: Self.opening, lean: lean)
-        play()
+        if model.hasNotch {
+            still { glass.isHidden = false; fit(open) }
+            edges.go(to: open, over: Self.opening, lean: lean)
+            play()
+        } else {
+            // It springs out a little too far, and the glass has to be there too.
+            still { glass.isHidden = false; fit(edges.now) }
+            edges.go(to: open, over: 0.36, lean: 0, bounce: 0.24)
+            play()
+            fit(open, from: contentSize)
+        }
         shade(isSolid: false, over: 0.12)
         // On its way before anything else is done.
         CATransaction.flush()
@@ -284,10 +324,11 @@ final class PanelShell: NSView {
             shape.path = paths.last
             animate(shape, "path", paths)
             for (view, x) in [(left, { (s: Outline) in self.wing(.left, in: s) }), (right, { (s: Outline) in self.wing(.right, in: s) })] {
-                view.setFrameOrigin(NSPoint(x: x(steps.last!), y: top - model.notchSize.height))
+                view.setFrameOrigin(NSPoint(x: x(steps.last!), y: top - model.notchSize.height - drop(in: steps.last!)))
                 guard let layer = view.layer else { continue }
                 let anchor = layer.anchorPoint.x * layer.bounds.width
                 animate(layer, "position.x", steps.map { x($0) + anchor })
+                if !model.hasNotch { animate(layer, "position.y", steps.map { top - model.notchSize.height - drop(in: $0) + layer.anchorPoint.y * layer.bounds.height }) }
             }
             glow.frame = glowFrame
             if let layer = glow.layer { animate(layer, "position.y", steps.map { top - $0.height + layer.anchorPoint.y * layer.bounds.height }) }
@@ -320,8 +361,8 @@ final class PanelShell: NSView {
         still {
             for view in [left, right] { view.isHidden = wing == 0 }
             guard wing > 0 else { return }
-            left.frame = NSRect(x: self.wing(.left, in: x), y: bounds.maxY - height, width: wing, height: height)
-            right.frame = NSRect(x: self.wing(.right, in: x), y: bounds.maxY - height, width: wing, height: height)
+            left.frame = NSRect(x: self.wing(.left, in: x), y: bounds.maxY - height - drop(in: x), width: wing, height: height)
+            right.frame = NSRect(x: self.wing(.right, in: x), y: bounds.maxY - height - drop(in: x), width: wing, height: height)
         }
     }
 
@@ -458,10 +499,10 @@ struct Edges {
 
         func value(_ time: Double) -> Double { from + spring.value(target: target - from, initialVelocity: speed, time: time) }
         func velocity(_ time: Double) -> Double { spring.velocity(target: target - from, initialVelocity: speed, time: time) }
-        mutating func go(to new: Double, over duration: Double, after time: Double) {
+        mutating func go(to new: Double, over duration: Double, bounce: Double, after time: Double) {
             (from, speed) = (value(time), velocity(time))
             target = new
-            spring = Spring(duration: duration, bounce: 0)
+            spring = Spring(duration: duration, bounce: bounce)
         }
     }
 
@@ -478,16 +519,16 @@ struct Edges {
     }
 
     /// Positive `lean` has the right side go ahead of the left.
-    mutating func go(to outline: Outline, over duration: Double, lean: Double) {
+    mutating func go(to outline: Outline, over duration: Double, lean: Double, bounce: Double = 0) {
         let now = CACurrentMediaTime(), time = min(now - start, 10)
-        left.go(to: outline.left, over: duration * (1 + 0.3 * lean), after: time)
-        right.go(to: outline.right, over: duration * (1 - 0.3 * lean), after: time)
-        height.go(to: outline.height, over: duration, after: time)
-        radius.go(to: outline.radius, over: duration, after: time)
+        left.go(to: outline.left, over: duration * (1 + 0.3 * lean), bounce: bounce, after: time)
+        right.go(to: outline.right, over: duration * (1 - 0.3 * lean), bounce: bounce, after: time)
+        height.go(to: outline.height, over: duration, bounce: bounce, after: time)
+        radius.go(to: outline.radius, over: duration, bounce: 0, after: time)
         target = outline
         start = now
         // Within a fraction of a point by then.
-        length = duration * (1 + 0.3 * abs(lean)) * 1.7
+        length = duration * (1 + 0.3 * abs(lean)) * (bounce > 0 ? 2.3 : 1.7)
     }
 
     var remaining: Double { max(0, start + length - CACurrentMediaTime()) }
@@ -495,7 +536,7 @@ struct Edges {
     var now: Outline { at(CACurrentMediaTime() - start) }
 
     private func at(_ time: Double) -> Outline {
-        time >= length ? target : Outline(left: left.value(time), right: right.value(time), height: height.value(time), radius: max(0, radius.value(time)))
+        time >= length ? target : Outline(left: left.value(time), right: right.value(time), height: max(0, height.value(time)), radius: max(0, radius.value(time)))
     }
 
     /// The rest of the way, evenly spaced.

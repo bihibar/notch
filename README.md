@@ -4,8 +4,8 @@ A small macOS app that lives in the notch. It shows what your coding agents are 
 
 ![Notch showing a weather forecast, a day's schedule and a week in numbers](docs/notch.jpg)
 
-**Needs** a Mac with Apple silicon and macOS 14 or later. Dictation, calls and open-ended conversation need macOS 26. On a Mac or display without a
-notch, it hangs from the middle of the menu bar.
+**Needs** a Mac with Apple silicon and macOS 14 or later. Dictation, calls and open-ended conversation need macOS 26. On a
+display without a notch, it hides at the top edge, leans out as the pointer comes near the middle, and opens once you're on it.
 
 - **Beside the notch:** what your coding agents are doing, most urgent first.
 - **Agents, wherever they run:** Claude Code, Codex, OpenCode, Gemini CLI, Cursor, Amp, Aider and others, in a terminal, Conductor, T3 Code, the
@@ -51,8 +51,22 @@ There's no download yet, so you build it yourself. That takes a few minutes and 
 
 This puts Notch in `~/Applications` and opens it. Hover over the notch to begin. To update, run `git pull` and the script again.
 
-Questions and call notes need an AI: Claude, through Claude Code, or ChatGPT, through Codex. Notch uses the account you're signed in to there.
-Settings shows both, lets you choose, and helps you sign in.
+## Connect an AI
+
+Questions and call notes need Claude or ChatGPT. Notch works with the account you already have, through the program that's signed in to it, so
+there's no key to paste.
+
+1. Install [Claude Code](https://claude.com/claude-code) for Claude, or [Codex](https://developers.openai.com/codex/cli) for ChatGPT.
+2. Hover over the notch and press Settings. Under AI, press Sign in.
+3. Ask it something. With both connected, choose between them in the same place.
+
+You can also have your agent do it. In Claude Code or Codex, paste:
+
+    Read the README of github.com/bihibar/notch, then install Notch on this Mac and check that it's connected.
+
+Timers, music and other simple requests work without either.
+
+## Agents
 
 It also follows your Claude Code sessions, by adding hooks to `~/.claude/settings.json` (your previous file is kept as
 `settings.json.notch-backup`). Turn that off in Notch's settings. It needs Claude Code 2.1.335 or later.

@@ -8,14 +8,14 @@ enum SessionHost: Equatable {
     case conductor(workspace: ConductorWorkspace, chat: String?)
     case terminal(bundle: String, tty: String)
     /// One of several chats in an app without links to them.
-    case thread(pid_t, title: String)
+    case thread(pid_t, id: String, title: String)
     case other(pid_t)
 
     private static let claudeApp = "com.anthropic.claudefordesktop"
 
     /// Reads a few files, so not on the main thread.
     static func find(_ session: AgentSession) -> SessionHost? {
-        if let title = session.title, !title.isEmpty, let app = running(session.place) { return .thread(app.processIdentifier, title: title) }
+        if let title = session.title, !title.isEmpty, let app = running(session.place) { return .thread(app.processIdentifier, id: session.id, title: title) }
         var pid = session.pid ?? 0, tty = ""
         for _ in 0..<12 where pid > 1 {
             guard let parent = parent(of: pid) else { break }
@@ -60,7 +60,7 @@ enum SessionHost: Equatable {
         case .claude: return "Claude"
         case .conductor: return "Conductor"
         case .terminal(let bundle, _): return NSRunningApplication.runningApplications(withBundleIdentifier: bundle).first?.localizedName ?? "the terminal"
-        case .thread(let pid, _), .other(let pid): return NSRunningApplication(processIdentifier: pid)?.localizedName ?? "its app"
+        case .thread(let pid, _, _), .other(let pid): return NSRunningApplication(processIdentifier: pid)?.localizedName ?? "its app"
         }
     }
 
@@ -79,24 +79,60 @@ enum SessionHost: Equatable {
         case .claude: bundle = Self.claudeApp
         case .conductor: bundle = ConductorStore.bundle
         case .terminal(let id, _): bundle = id
-        case .thread(let pid, _), .other(let pid): return NSRunningApplication(processIdentifier: pid)
+        case .thread(let pid, _, _), .other(let pid): return NSRunningApplication(processIdentifier: pid)
         }
         return NSRunningApplication.runningApplications(withBundleIdentifier: bundle).first
+    }
+
+    /// What the address of its page has in it. The first is also in links to it.
+    var ids: [String] {
+        switch self {
+        case .claude(let chat, _): return [chat]
+        case .conductor(let workspace, let chat): return [workspace.id] + [chat ?? workspace.activeSession].compactMap { $0 }
+        case .thread(_, let id, _): return [id]
+        case .terminal, .other: return []
+        }
+    }
+
+    /// What it's listed as.
+    var title: String? {
+        switch self {
+        case .claude(_, let title), .thread(_, _, let title): return title
+        case .conductor, .terminal, .other: return nil
+        }
+    }
+
+    private var link: URL? {
+        switch self {
+        case .claude(let chat, _):
+            var link = URLComponents(string: "claude://code/continue")
+            link?.queryItems = [URLQueryItem(name: "session", value: chat)]
+            return link?.url
+        case .conductor(let workspace, let chat): return Conductor.link(workspace: workspace.id, session: chat ?? workspace.activeSession)
+        case .terminal, .thread, .other: return nil
+        }
+    }
+
+    /// Opens its chat in its window without asking for the front. Apps may take that all the same.
+    @MainActor func openBehind() -> Bool {
+        guard let link, let place = app?.bundleURL else { return false }
+        let options = NSWorkspace.OpenConfiguration()
+        options.activates = false
+        NSWorkspace.shared.open([link], withApplicationAt: place, configuration: options)
+        return true
     }
 
     /// Brings its chat to the front.
     @MainActor func show() async {
         switch self {
-        case .claude(let chat, _):
-            var link = URLComponents(string: "claude://code/continue")
-            link?.queryItems = [URLQueryItem(name: "session", value: chat)]
-            if let url = link?.url { NSWorkspace.shared.open(url) }
-        case .conductor(let workspace, let chat):
-            if let url = Conductor.link(workspace: workspace.id, session: chat ?? workspace.activeSession) { NSWorkspace.shared.open(url) }
+        case .claude, .conductor: if let link { NSWorkspace.shared.open(link) }
         case .terminal(let bundle, let tty):
             _ = await TerminalTab.show(bundle, tty)
             app?.activate()
-        case .thread, .other: app?.activate()
+        case .thread(let pid, let id, let title):
+            app?.activate()
+            await Task.detached { if ChatWindow.find([id], in: pid) == nil, let row = ChatWindow.rows(id, name: title, in: pid).first { row.press() } }.value
+        case .other: app?.activate()
         }
     }
 }

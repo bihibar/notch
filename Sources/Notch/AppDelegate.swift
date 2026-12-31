@@ -1,4 +1,5 @@
 import AppKit
+import NotchCore
 import SwiftUI
 
 /// Sits above the menu bar without ever taking focus from the app in use.
@@ -29,6 +30,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var hotKey: HotKey?
     private var monitors: [Any?] = []
     private var pointerTimer: Timer?
+    private var approaching: [Any?] = []
     private var shell: PanelShell!
     private var sensor: HoverSensor!
     private var swipe: DesktopSwipe?
@@ -114,6 +116,40 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         sensor.isOn = true
         startAssistant()
         shell.warmUp()
+        greet()
+    }
+
+    /// Without a notch there may be nothing to see. Comes out for a moment, to show where it is.
+    private func greet() {
+        guard !model.hasNotch else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in
+            guard let self, !model.isExpanded else { return }
+            shell.attract(Magnet(x: 0, y: 0, width: 1, height: 1))
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.6) { self.approach() }
+        }
+    }
+
+    /// Only without a notch, where the place to point at comes out to meet the pointer.
+    private func followFromAfar() {
+        guard model.hasNotch == approaching.isEmpty else { return }
+        guard approaching.isEmpty else {
+            approaching.compactMap { $0 }.forEach(NSEvent.removeMonitor)
+            approaching = []
+            shell.attract(Magnet())
+            return
+        }
+        let moves: NSEvent.EventTypeMask = [.mouseMoved, .leftMouseDragged]
+        approaching = [
+            NSEvent.addGlobalMonitorForEvents(matching: moves) { [weak self] _ in self?.approach() },
+            NSEvent.addLocalMonitorForEvents(matching: moves) { [weak self] in self?.approach(); return $0 },
+        ]
+    }
+
+    private func approach() {
+        guard !model.hasNotch, !model.isExpanded else { return }
+        let pointer = NSEvent.mouseLocation, frame = panel.frame, size = model.collapsedSize
+        shell.attract(model.isAway || !NSMouseInRect(pointer, NSRect(x: frame.minX, y: frame.minY, width: frame.width, height: frame.height + 10), false)
+            ? Magnet() : Magnet(x: pointer.x - frame.midX, y: frame.maxY - pointer.y, width: size.width, height: size.height))
     }
 
     private func startAssistant() {
@@ -225,6 +261,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         } else {
             model.setExpanded(false)
             leftBehind = nil
+            approach()
             // The pointer is followed until it has closed: coming back halfway opens it again from there.
             shell.close(lean: lean) { [weak self] in
                 guard let self else { return }
@@ -319,6 +356,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                               width: size.width, height: size.height), display: true)
         shell.place()
         placeSensor()
+        followFromAfar()
         swipe?.place(at: CGPoint(x: panel.frame.midX, y: panel.frame.maxY - 8))
     }
 

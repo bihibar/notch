@@ -9,7 +9,8 @@ struct AskView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        if assistant.isHearing { VoiceView(assistant: assistant) }
+        if let instrument = assistant.instrument { HarmoniumView(instrument: instrument, back: assistant.goBack) }
+        else if assistant.isHearing { VoiceView(assistant: assistant) }
         else { chat.animation(reduceMotion ? nil : .smooth(duration: 0.25), value: assistant.phase) }
     }
 
@@ -18,8 +19,9 @@ struct AskView: View {
             PageHeader(title: "Ask", back: assistant.goBack) {
                 if !assistant.messages.isEmpty { CircleButton("Start over", symbol: "square.and.pencil") { assistant.startOver() } }
             }
-            if !assistant.messages.isEmpty || isBusy { conversation }
-            if let problem = assistant.problem {
+            if !assistant.messages.isEmpty || isBusy { conversation.padding(.top, 4).padding(.bottom, 8) }
+            if let ai = assistant.ai, ai.isMissing, !isBusy { NoAI(ai: ai, assistant: assistant) }
+            else if let problem = assistant.problem {
                 Label(problem, systemImage: "exclamationmark.triangle.fill")
                     .font(.callout)
                     .symbolRenderingMode(.multicolor)
@@ -42,9 +44,10 @@ struct AskView: View {
     }
 
     private var conversation: some View {
-        FittedHeight(limit: 300) { ScrollView {
-            VStack(alignment: .leading, spacing: 14) {
-                ForEach(assistant.messages) { view(of: $0) }
+        FittedHeight(limit: 340) { ScrollView {
+            // An answer belongs to its question, so the next question is further away.
+            VStack(alignment: .leading, spacing: 18) {
+                ForEach(assistant.messages) { view(of: $0).padding(.top, $0.isUser && $0.id != assistant.messages.first?.id ? 10 : 0) }
                 if let status = assistant.status { StatusLine(text: status).padding(.leading, PanelSection.padding) }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -56,8 +59,42 @@ struct AskView: View {
         // Lines leaving at the top fade out instead of being cut.
         .mask {
             VStack(spacing: 0) {
-                LinearGradient(colors: [.black.opacity(height > 300 ? 0 : 1), .black], startPoint: .top, endPoint: .bottom).frame(height: 18)
+                LinearGradient(colors: [.black.opacity(height > 340 ? 0 : 1), .black], startPoint: .top, endPoint: .bottom).frame(height: 18)
                 Color.black
+            }
+        }
+    }
+}
+
+/// Nobody to answer yet. Still something to do.
+private struct NoAI: View {
+    let ai: AIConnection
+    let assistant: AssistantModel
+    private static let guide = URL(string: "https://github.com/bihibar/notch#connect-an-ai")!
+
+    var body: some View {
+        VStack(spacing: 14) {
+            VStack(spacing: 4) {
+                Text("It can't do much yet").font(.headline)
+                Text("Connect Claude or ChatGPT, and it will.").font(.callout).foregroundStyle(.secondary)
+            }
+            .multilineTextAlignment(.center)
+            HStack(spacing: 8) {
+                Button("Have fun anyway") { assistant.play() }
+                Button("Connect") {
+                    NSWorkspace.shared.open(Self.guide)
+                    assistant.close()
+                }
+                .prominentGlassButton()
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.top, 10).padding(.bottom, 14)
+        // It's gone as soon as one is connected.
+        .task {
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(4))
+                await ai.look()
             }
         }
     }
@@ -136,12 +173,7 @@ private struct MessageView: View {
                 if !message.pictures.isEmpty {
                     HStack(spacing: 6) { ForEach(message.pictures) { Thumbnail(picture: $0, height: 64) } }
                 }
-                Text(message.text)
-                    .foregroundStyle(.black)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 7)
-                    .background(.white.opacity(0.9), in: UnevenRoundedRectangle(topLeadingRadius: 16, bottomLeadingRadius: 16,
-                                                                                bottomTrailingRadius: 5, topTrailingRadius: 16, style: .continuous))
+                UserBubble(text: message.text)
             }
             .font(.body)
             .textSelection(.enabled)
@@ -150,6 +182,20 @@ private struct MessageView: View {
         } else {
             DrawingView(drawing: Drawing(message.text, isComplete: isWhole), mayCenter: false, isOld: wasWhole, pick: pick)
         }
+    }
+}
+
+/// What the user wrote, at the right.
+struct UserBubble: View {
+    let text: String
+
+    var body: some View {
+        Text(text)
+            .foregroundStyle(.black)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 7)
+            .background(.white.opacity(0.9), in: UnevenRoundedRectangle(topLeadingRadius: 16, bottomLeadingRadius: 16,
+                                                                        bottomTrailingRadius: 5, topTrailingRadius: 16, style: .continuous))
     }
 }
 

@@ -530,31 +530,57 @@ private struct WorkspaceRow: View {
 struct ChatPage: View {
     @Bindable var model: AppModel
     let chat: AppModel.Chat
-    private static func styled(_ text: String) -> AttributedString {
-        (try? AttributedString(markdown: text, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(text)
+    private static let app = URL(string: "notch://app")!
+
+    /// The answer, and at its end the way to where it was given.
+    private func answer(_ message: String) -> AttributedString {
+        let brief = ChatLog.brief(message)
+        var text = (try? AttributedString(markdown: brief.text, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(brief.text)
+        guard let host = chat.host else { return text }
+        var link = AttributedString(brief.isCut ? "Read the rest in \(host.name)" : "Open in \(host.name)")
+        link.link = Self.app
+        link.foregroundColor = brief.isCut ? .white : .secondary
+        link.underlineStyle = .single
+        // Half a line apart from a whole answer.
+        var gap = AttributedString("\n\n")
+        gap.font = .system(size: 7)
+        text += (brief.isCut ? AttributedString(" … ") : gap) + link
+        return text
     }
 
     var body: some View {
         // Its state keeps changing while the page is open.
         let session = model.allSessions.first { $0.id == chat.session.id } ?? chat.session
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: 16) {
             PageHeader(title: session.name, subtitle: session.label, back: model.closeChat) {
-                if let host = chat.host { Button("Open") { model.showChat() }.help("Open it in \(host.name)") }
+                if chat.message == nil, let host = chat.host { Button("Open") { model.showChat() }.help("Open it in \(host.name)") }
             }
-            // What it said last is what there is to answer. While it works on something else, that's old news.
+            if let message = chat.message {
+                FittedHeight(limit: 320) { ScrollView {
+                    Text(answer(message)).font(.body).lineSpacing(2).textSelection(.enabled)
+                        .environment(\.openURL, OpenURLAction { url in
+                            guard url == Self.app else { return .systemAction }
+                            model.showChat()
+                            return .handled
+                        })
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, PanelSection.padding)
+                        .padding(.bottom, 14)
+                }
+                // From the top again when it says something new.
+                .id(message)
+                .scrollBounceBehavior(.basedOnSize)
+                .scrollIndicators(.never) }
+                .modifier(FadedEdge(height: 14))
+                .padding(.bottom, -10)
+            }
+            if let sent = chat.sent {
+                UserBubble(text: sent).font(.body).lineLimit(3).padding(.leading, 48).frame(maxWidth: .infinity, alignment: .trailing)
+            }
             if session.state == .working {
                 // In one line, however long it is.
                 ShimmerText(session.detail.count > 48 ? session.detail.prefix(47) + "…" : session.detail, font: .systemFont(ofSize: 13)).id(session.detail)
                     .padding(.horizontal, PanelSection.padding)
-            } else if let message = chat.message {
-                FittedHeight(limit: 190) { ScrollView {
-                    Text(Self.styled(message)).font(.body).lineSpacing(2).textSelection(.enabled)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.horizontal, PanelSection.padding)
-                }
-                .defaultScrollAnchor(.bottom)
-                .scrollBounceBehavior(.basedOnSize)
-                .scrollIndicators(.never) }
             }
             // There while its app is still being looked for, or the panel would grow once it's found.
             if chat.host?.takesMessages != false {

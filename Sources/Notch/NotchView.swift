@@ -141,15 +141,16 @@ struct NotchShape: Shape {
     }
 
     func path(in rect: CGRect) -> Path {
-        let flare = Self.flare, left = rect.minX + flare, right = rect.maxX - flare
+        // Smaller while there isn't much of it yet.
+        let flare = min(Self.flare, rect.height / 2), left = rect.minX + Self.flare, right = rect.maxX - Self.flare
         let radius = max(0, min(bottomRadius, rect.height - flare, (right - left) / 2))
         var path = Path()
-        path.move(to: CGPoint(x: rect.minX, y: rect.minY))
-        path.addLine(to: CGPoint(x: rect.maxX, y: rect.minY))
+        path.move(to: CGPoint(x: left - flare, y: rect.minY))
+        path.addLine(to: CGPoint(x: right + flare, y: rect.minY))
         path.addArc(tangent1End: CGPoint(x: right, y: rect.minY), tangent2End: CGPoint(x: right, y: rect.maxY), radius: flare)
         path.addArc(tangent1End: CGPoint(x: right, y: rect.maxY), tangent2End: CGPoint(x: left, y: rect.maxY), radius: radius)
         path.addArc(tangent1End: CGPoint(x: left, y: rect.maxY), tangent2End: CGPoint(x: left, y: rect.minY), radius: radius)
-        path.addArc(tangent1End: CGPoint(x: left, y: rect.minY), tangent2End: CGPoint(x: rect.minX, y: rect.minY), radius: flare)
+        path.addArc(tangent1End: CGPoint(x: left, y: rect.minY), tangent2End: CGPoint(x: left - flare, y: rect.minY), radius: flare)
         path.closeSubpath()
         return path
     }

@@ -232,6 +232,8 @@ final class AppModel {
         var host: SessionHost?
         /// The last thing the agent said or asked.
         var message: String?
+        /// What the user just answered, until the agent says something new.
+        var sent: String?
         var state = State.ready
     }
 
@@ -240,11 +242,11 @@ final class AppModel {
 
     /// What a session said last, and a field to answer it. Its app stays where it is.
     func openChat(_ session: AgentSession) {
-        let owner = workspace(of: session), id = conductor.chats[session.id], projects = Self.projects, visit = visits
+        let owner = workspace(of: session), id = conductor.chats[session.id], visit = visits
         opening = session.id
         Task {
             let host = Task.detached { owner.map { SessionHost.conductor(workspace: $0, chat: id) } ?? SessionHost.find(session) }
-            let message = Task.detached { ChatLog.lastMessage(session: session.id, projects: projects) }
+            let message = Task.detached { LastAnswer.find(session, chat: id) }
             // Known before the page shows, or the panel would grow again for each. Hardly ever takes this long.
             async let quickHost = host.value(within: .milliseconds(150)), quickMessage = message.value(within: .milliseconds(150))
             let new = Chat(session: session, host: await quickHost ?? nil, message: await quickMessage ?? nil)
@@ -261,7 +263,6 @@ final class AppModel {
 
     /// Clicked, and about to show.
     @ObservationIgnored private var opening: String?
-    private static let projects = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".claude/projects", isDirectory: true)
 
     /// Brings the open chat's own window to the front.
     func showChat() {
@@ -269,11 +270,13 @@ final class AppModel {
         Task { await host.show() }
     }
 
-    private func readChat(_ id: String) {
-        let projects = Self.projects
+    private func readChat(_ session: AgentSession) {
+        let own = conductor.chats[session.id]
         Task {
-            let message = await Task.detached { ChatLog.lastMessage(session: id, projects: projects) }.value
-            if chat?.session.id == id, let message, chat?.message != message { chat?.message = message }
+            let message = await Task.detached { LastAnswer.find(session, chat: own) }.value
+            guard var now = chat, now.session.id == session.id, let message, now.message != message else { return }
+            (now.message, now.sent) = (message, nil)
+            chat = now
         }
     }
 
@@ -285,7 +288,10 @@ final class AppModel {
         Task {
             do {
                 try await actions.reply(text, in: host)
-                if chat?.session.id == current.session.id { chat?.state = .sent }
+                if chat?.session.id == current.session.id {
+                    chat?.sent = text
+                    chat?.state = .sent
+                }
                 reply = ""
             } catch {
                 if chat?.session.id == current.session.id { chat?.state = .failed((error as? ToolError)?.message ?? error.localizedDescription) }
@@ -368,6 +374,9 @@ final class AppModel {
         dictation.onChange = { [weak self] in self?.updateBar() }
         dictation.onPinned = { [weak self] in DispatchQueue.main.async { self?.onPinned() } }
         dictation.start()
+        assistant.ai = ai
+        // It would play along with it.
+        assistant.onPlay = { [weak self] isPlaying in if isPlaying { self?.media.hold() } else { self?.media.release() } }
         ai.onChange = { [weak self] in self?.assistant.changedAI() }
         // Once everything else is up.
         DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in Task { await self?.ai.look() } }
@@ -603,7 +612,7 @@ final class AppModel {
         if !isExpanded || ticks % 3 == 0 { reloadSessions() }
         if isExpanded, showsUsage, ticks % 2 == 0 { sampleUsage() }
         if isExpanded, page == .home, ticks % 2 == 0 { media.lookAtTabs() }
-        if isExpanded, page == .chat, let chat, ticks % 2 == 0 { readChat(chat.session.id) }
+        if isExpanded, page == .chat, let chat, ticks % 2 == 0 { readChat(chat.session) }
         // Costs one file check unless Conductor wrote something.
         if !isExpanded || ticks % 3 == 0 { refreshConductor() }
         // An hour left takes more room than fifty minutes.

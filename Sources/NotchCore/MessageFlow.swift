@@ -91,10 +91,10 @@ public enum MessageFlow {
         return person.lowercased().split(separator: " ").allSatisfy { words.contains(String($0)) }
     }
 
-    private static func squeeze(_ text: String) -> String { String(text.lowercased().filter { $0.isLetter || $0.isNumber }) }
+    private nonisolated static func squeeze(_ text: String) -> String { String(text.lowercased().filter { $0.isLetter || $0.isNumber }) }
 
     /// Whether a field contains a text, however the app reformats it. Text without letters can't be compared.
-    public static func holds(_ value: String, _ text: String) -> Bool { squeeze(value).contains(squeeze(text)) }
+    public nonisolated static func holds(_ value: String, _ text: String) -> Bool { squeeze(value).contains(squeeze(text)) }
 
     public static func wait(_ seconds: Double, _ isReady: () -> Bool) async -> Bool {
         let end = Date().addingTimeInterval(seconds)

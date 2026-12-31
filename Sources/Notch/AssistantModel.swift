@@ -36,6 +36,10 @@ final class AssistantModel {
     private(set) var permission: Permission?
     /// Text by other people, such as web results or a call, has entered this conversation.
     @ObservationIgnored private(set) var hasOutsideText = false
+    /// Someone asked for some fun.
+    private(set) var instrument: Instrument? { didSet { if (instrument == nil) != (oldValue == nil) { onPlay(instrument != nil) } } }
+    @ObservationIgnored var onPlay: (_ isPlaying: Bool) -> Void = { _ in }
+    @ObservationIgnored weak var ai: AIConnection?
     /// Before it closes with the front page to go back to.
     @ObservationIgnored var onBack: () -> Void = {}
     @ObservationIgnored var collapse: () -> Void = {}
@@ -153,6 +157,12 @@ final class AssistantModel {
         Task { try? await prepare() }
     }
 
+    func play() {
+        guard instrument == nil else { return }
+        problem = nil
+        instrument = Instrument()
+    }
+
     /// To the front page, wherever the pointer is.
     func goBack() {
         guard isOpen else { return }
@@ -168,6 +178,8 @@ final class AssistantModel {
         resolve(false)
         if case .busy = phase { interrupt() }
         phase = .ready
+        instrument?.stop()
+        instrument = nil
         isOpen = false
         draft = ""
         attachments = []
@@ -451,6 +463,11 @@ final class AssistantModel {
         var text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty || !attachments.isEmpty else { return }
         if case .busy = phase { return }
+        if messages.isEmpty, attachments.isEmpty, !isInCall, HingeKeys.isInvitation(text) {
+            draft = ""
+            play()
+            return
+        }
         hasReplied = false
         making = nil
         if text.isEmpty { text = "What's in this?" }
@@ -606,6 +623,7 @@ final class AssistantModel {
     private func fail(_ message: String) {
         phase = .ready
         problem = message
+        Task { [ai] in await ai?.look() }
         if isInCall { say(message) }
         // Put an unanswered question back in the field to try again.
         guard let last = messages.last, last.isUser else { return }

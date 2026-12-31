@@ -2,7 +2,10 @@ import Foundation
 
 /// The weather from Open-Meteo, which is free and needs no account, written as pieces the assistant can pass on as they are.
 public enum Forecast {
-    public struct Spot: Equatable, Sendable { public var name: String, latitude: Double, longitude: Double }
+    public struct Spot: Equatable, Sendable {
+        public var name: String, latitude: Double, longitude: Double
+        public init(name: String, latitude: Double, longitude: Double) { (self.name, self.latitude, self.longitude) = (name, latitude, longitude) }
+    }
 
     /// Where to ask about a place. "Portland, Oregon" is looked up by its first part.
     public static func search(_ place: String) -> URL? {

@@ -11,10 +11,11 @@ public enum Assistant {
     \(Drawing.guide)
     - Do things with the notch tools instead of explaining how. Don't announce a tool before using it. Afterwards, confirm in a few words.
     - Look at an app only if the question is about what's in it.
-    - Search the web for anything recent or that you aren't sure of. For the weather and currencies use their tools, and pass on every line they give, unchanged.
+    - Search the web for anything recent or that you aren't sure of. For the weather, currencies, places nearby and the way somewhere use their tools, and pass on every line they give, unchanged.
     - Asked to write a message, draw it as a message piece right away, without a tool or a question. Send it only when asked to send it.
     - Each message starts with the local time and time zone, and the apps on screen, in brackets. Use them, and don't mention them otherwise. \
-    If a question depends on where the user is and you don't know, take the city of the time zone and name it in the answer.
+    Those tools know where the user is by themselves: leave the place out for "here", "nearby" or no place at all, and never ask where they are. If they may not know it, \
+    take the city of the time zone and name it. For home, work and the like use the address you remember, or ask for it once and remember it.
     - What the user talks about is usually already open. Work in the app in front, or another open one, before opening anything. \
     "The browser" is the one named there, never Safari by default, and a site or chat they say is open is in its window: app_look at it.
     - For something no tool covers, check list_shortcuts for a match before saying you can't.

@@ -1,4 +1,5 @@
 import AppKit
+import CoreLocation
 import EventKit
 import NotchCore
 
@@ -36,7 +37,10 @@ final class MacActions {
                 throw ToolError(error.permission.missing)
             } catch { throw ToolError(error.localizedDescription) }
         }
-        return ToolReply(try await text(tool, input))
+        do { return ToolReply(try await text(tool, input)) } catch let error as MissingPermission {
+            model.assistant.needs(error.permission)
+            throw ToolError(error.permission.missing)
+        }
     }
 
     private func text(_ tool: String, _ input: ToolInput) async throws -> String {
@@ -73,7 +77,12 @@ final class MacActions {
             return try await WebPage.read(url)
 
         case "weather":
-            return try await WebPage.weather(in: try input.require("place"), show: Forecast.Part(rawValue: input.string("show") ?? "") ?? .day, day: input.string("day") ?? "")
+            let part = Forecast.Part(rawValue: input.string("show") ?? "") ?? .day, day = input.string("day") ?? ""
+            guard let place = input.string("place") else { return try await WebPage.weather(at: try await Whereabouts.forecastSpot(), show: part, day: day) }
+            return try await WebPage.weather(in: place, show: part, day: day)
+        case "where_am_i": return try await Whereabouts.describe()
+        case "nearby": return try await Whereabouts.nearby(try input.require("what"), near: input.string("near"))
+        case "route": return try await Whereabouts.route(to: try input.require("to"), from: input.string("from"), by: input.string("by") ?? "car")
         case "exchange_rate":
             guard let amount = input.number("amount") else { throw ToolError("That isn't an amount.") }
             return try await WebPage.convert(amount, from: try input.require("from"), to: try input.require("to"))
@@ -134,6 +143,13 @@ final class MacActions {
                 let due = try input.requireDate("due")
                 reminder.dueDateComponents = Calendar.current.dateComponents([.year, .month, .day, .hour, .minute], from: due)
                 reminder.addAlarm(EKAlarm(absoluteDate: due))
+            }
+            // Reminders carries this to the user's iPhone, which is what notices the place.
+            if let place = input.string("place") {
+                let found = try await Whereabouts.reminderSpot(place), alarm = EKAlarm(), spot = EKStructuredLocation(title: found.name)
+                (spot.geoLocation, spot.radius) = (found.location, 150)
+                (alarm.structuredLocation, alarm.proximity) = (spot, input.string("when") == "leave" ? .leave : .enter)
+                reminder.addAlarm(alarm)
             }
             try events.save(reminder, commit: true)
             return "Added to \(reminder.calendar?.title ?? "Reminders")."

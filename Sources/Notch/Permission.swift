@@ -1,13 +1,15 @@
 import AppKit
+import CoreLocation
 
 /// Permissions that can only be given in System Settings.
 enum Permission: Equatable {
-    case accessibility, screen
+    case accessibility, screen, location
 
     var isGranted: Bool {
         switch self {
         case .accessibility: return AXIsProcessTrusted()
         case .screen: return CGPreflightScreenCaptureAccess()
+        case .location: return [.authorizedAlways, .authorized].contains(CLLocationManager().authorizationStatus)
         }
     }
 
@@ -15,6 +17,7 @@ enum Permission: Equatable {
         switch self {
         case .accessibility: return "Accessibility"
         case .screen: return "Screen & System Audio Recording"
+        case .location: return "Location Services"
         }
     }
 
@@ -22,6 +25,7 @@ enum Permission: Equatable {
         switch self {
         case .accessibility: return "To use other apps, turn on Notch under Accessibility."
         case .screen: return "To see the screen, turn on Notch under Screen & System Audio Recording. macOS may ask to reopen Notch."
+        case .location: return "To know where you are, turn on Notch under Location Services."
         }
     }
 
@@ -38,9 +42,11 @@ enum Permission: Equatable {
             switch self {
             case .accessibility: _ = AXIsProcessTrustedWithOptions([kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary)
             case .screen: _ = CGRequestScreenCaptureAccess()
+            // It was asked when the question came up.
+            case .location: break
             }
         }
-        let page = self == .accessibility ? "Privacy_Accessibility" : "Privacy_ScreenCapture"
+        let page = self == .accessibility ? "Privacy_Accessibility" : self == .screen ? "Privacy_ScreenCapture" : "Privacy_LocationServices"
         if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?\(page)") { NSWorkspace.shared.open(url) }
     }
 }

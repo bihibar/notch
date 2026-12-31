@@ -48,6 +48,8 @@ public struct AssistantTool: Sendable {
         .init(name: "create_reminder", summary: "Add a reminder to the Reminders app.", status: "Adding a reminder", parameters: [
             .init(name: "title", type: "string", summary: "What to be reminded of"),
             .init(name: "due", type: "string", summary: time, isRequired: false),
+            .init(name: "place", type: "string", summary: "To be reminded at a place instead: its name or address, or here", isRequired: false),
+            .init(name: "when", type: "string", summary: "On getting to the place, or on leaving it", isRequired: false, choices: ["arrive", "leave"]),
         ]),
         .init(name: "list_events", summary: "Calendar events between two times.", status: "Checking your calendar", parameters: [
             .init(name: "start", type: "string", summary: time),
@@ -110,9 +112,19 @@ public struct AssistantTool: Sendable {
             .init(name: "url", type: "string", summary: "A full http or https address"),
         ]),
         .init(name: "weather", summary: "The weather or the sun's times, as finished lines.", status: "Looking at the sky", parameters: [
-            .init(name: "place", type: "string", summary: "City, and its region or country if needed"),
+            .init(name: "place", type: "string", summary: "City, and its region or country if needed. Leave out for where the user is.", isRequired: false),
             .init(name: "show", type: "string", summary: "Today and its hours, the week, or sunrise and sunset", isRequired: false, choices: ["day", "week", "sun"]),
             .init(name: "day", type: "string", summary: "yyyy-MM-dd, if it isn't today", isRequired: false),
+        ]),
+        .init(name: "where_am_i", summary: "Where the user is now, as a finished line.", status: "Finding you"),
+        .init(name: "nearby", summary: "Places around the user or around somewhere else, nearest first, as finished lines with a map.", status: "Looking around", parameters: [
+            .init(name: "what", type: "string", summary: "Such as coffee, pharmacy, parking, or a shop's name"),
+            .init(name: "near", type: "string", summary: "Somewhere else to look around. Leave out for where the user is.", isRequired: false),
+        ]),
+        .init(name: "route", summary: "How long and how far it is to a place now, as a finished line with a map and a button for directions.", status: "Finding the way", parameters: [
+            .init(name: "to", type: "string", summary: "Name or address"),
+            .init(name: "from", type: "string", summary: "Leave out for where the user is.", isRequired: false),
+            .init(name: "by", type: "string", summary: "Car unless the user says", isRequired: false, choices: ["car", "walk", "transit"]),
         ]),
         .init(name: "exchange_rate", summary: "Convert money at today's rate, as a finished line.", status: "Checking the rate", parameters: [
             .init(name: "amount", type: "number", summary: "How much"),

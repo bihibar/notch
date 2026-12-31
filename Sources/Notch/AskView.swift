@@ -52,7 +52,7 @@ struct AskView: View {
             // An answer belongs to its question, so the next question is further away.
             VStack(alignment: .leading, spacing: 18) {
                 ForEach(assistant.messages) { view(of: $0).padding(.top, $0.isUser && $0.id != assistant.messages.first?.id ? 10 : 0) }.melts()
-                if let status = assistant.status { StatusLine(text: status).padding(.leading, PanelSection.padding).melts() }
+                if let status = assistant.status { StatusLine(text: status).padding(.leading, PanelColumns.answer).melts() }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 }
@@ -133,7 +133,7 @@ private struct VoiceView: View {
             } else {
                 if !assistant.asked.isEmpty {
                     Text(assistant.asked).font(.callout).foregroundStyle(Self.mine).lineLimit(2).truncationMode(.head).multilineTextAlignment(.center)
-                        .padding(.horizontal, PanelColumns.inset)
+                        .padding(.horizontal, PanelColumns.answer)
                 }
                 // Goes away once everything is there, and the answer moves up into its place.
                 if let status = assistant.status { StatusLine(text: status).transition(Melt(scale: 1)) }
@@ -146,8 +146,8 @@ private struct VoiceView: View {
             if let confirmation = assistant.confirmation { ConfirmationCard(confirmation: confirmation, answer: assistant.resolve) }
             else if let permission = assistant.permission { PermissionCard(permission: permission, open: assistant.openSettings) }
         }
-        // With the panel's own margin that's as much as at the sides.
-        .padding(.top, 20).padding(.bottom, PanelColumns.inset)
+        // With the panel's own margin, words are as far from the top and bottom as from the sides. A card already is.
+        .padding(.top, 22).padding(.bottom, assistant.confirmation != nil || assistant.permission != nil || spoken.isEmpty && assistant.drawing.pieces.last?.isCard == true ? 0 : PanelColumns.answer)
         // Words alone are in the middle. A question stays where it is while its answer grows below it.
         .frame(maxWidth: .infinity, minHeight: 124, alignment: spoken.isEmpty && !assistant.asked.isEmpty ? .top : .center)
         .animation(reduceMotion ? nil : .smooth(duration: 0.4), value: assistant.status == nil)

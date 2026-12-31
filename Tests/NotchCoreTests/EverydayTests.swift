@@ -24,7 +24,7 @@ final class EverydayTests: XCTestCase {
         XCTAssertEqual(only("sun: 6:12 AM | 6:40 PM"), .sun(rise: 372, set: 1120, zone: ""))
         XCTAssertEqual(only("flight: OSL 09:15 | LIS 13:50 | TP 755"), .flight(.init(from: "OSL", leaves: "09:15", to: "LIS", lands: "13:50", number: "TP 755", status: "")))
         XCTAssertEqual(only("trip: Home | Airport | 24 min | 12 km | car"), .trip(.init(from: "Home", to: "Airport", time: "24 min", detail: "12 km", symbol: "car.fill")))
-        XCTAssertEqual(only("place: Cafe Mira | Coffee | 4.6 | 350 m"), .place(.init(name: "Cafe Mira", kind: "Coffee", stars: 4.6, facts: ["350 m"])))
+        XCTAssertEqual(only("place: Cafe Mira | Coffee | 4.6 | 350 m"), .places([.init(name: "Cafe Mira", kind: "Coffee", stars: 4.6, facts: ["350 m"])]))
         XCTAssertEqual(only("parcel: Shoes | On its way | 2/4"), .parcel(.init(title: "Shoes", status: "On its way", arrives: "", step: 2, steps: 4)))
         XCTAssertEqual(only("sleep: 11:30 pm | 7 am"), .sleep(from: 1410, to: 420))
         XCTAssertEqual(only("match: Reds 2 | Blues 1 | 67'"), .match(.init(home: .init(label: "Reds", value: 2, text: "2"), away: .init(label: "Blues", value: 1, text: "1"), status: "67'", league: "")))

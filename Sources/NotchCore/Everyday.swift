@@ -20,7 +20,10 @@ public enum Everyday: Equatable, Sendable {
     public struct Meaning: Equatable, Sendable { public var word: String, kind: String, sound: String, meaning: String }
     public struct Translation: Equatable, Sendable { public var from: String, to: String, language: String, sound: String }
     public struct Work: Equatable, Sendable { public var title: String, symbol: String, facts: [String], stars: Double? }
-    public struct Match: Equatable, Sendable { public var home: Drawing.Point, away: Drawing.Point, status: String, league: String }
+    public struct Match: Equatable, Sendable {
+        public var home: Drawing.Point, away: Drawing.Point, status: String, league: String
+        public init(home: Drawing.Point, away: Drawing.Point, status: String = "", league: String = "") { (self.home, self.away, self.status, self.league) = (home, away, status, league) }
+    }
     public struct Clock: Equatable, Sendable { public var name: String, zone: String }
     public struct Month: Equatable, Sendable { public var year: Int, month: Int, marked: [Int], label: String }
     public struct Group: Equatable, Sendable { public var name: String, items: [String] }
@@ -35,7 +38,7 @@ public enum Everyday: Equatable, Sendable {
     case scale(Double, value: String, label: String, word: String)
     case flight(Flight)
     case trip(Trip)
-    case place(Place)
+    case places([Place])
     case parcel(Parcel)
     case recipe(String, facts: [String])
     /// How much, and of what.
@@ -139,7 +142,7 @@ public enum Everyday: Equatable, Sendable {
             guard !rest.isEmpty else { return nil }
             let stars = rest.lazy.compactMap(Self.stars).first
             let facts = rest.filter { Self.stars($0) == nil }
-            self = .place(Place(name: first, kind: facts.first ?? "", stars: stars, facts: Array(facts.dropFirst().prefix(2))))
+            self = .places([Place(name: first, kind: facts.first ?? "", stars: stars, facts: Array(facts.dropFirst().prefix(2)))])
         case "parcel":
             guard !rest.isEmpty else { return nil }
             let way = rest.lazy.compactMap(Self.way).first
@@ -222,6 +225,7 @@ public enum Everyday: Equatable, Sendable {
         switch (self, more) {
         case (.hours(let all), .hours(let new)): .hours(Array((all + new).prefix(6)))
         case (.forecast(let all), .forecast(let new)): .forecast(Array((all + new).prefix(7)))
+        case (.places(let all), .places(let new)): .places(Array((all + new).prefix(5)))
         case (.ingredients(let all), .ingredients(let new)): .ingredients(Array((all + new).prefix(14)))
         case (.budget(let all), .budget(let new)): .budget(Array((all + new).prefix(5)))
         case (.clocks(let all), .clocks(let new)): .clocks(Array((all + new).prefix(4)))
@@ -256,6 +260,7 @@ public enum Everyday: Equatable, Sendable {
     var making: String {
         switch self {
         case .hours, .forecast: "Looking at the sky"
+        case .places: "Finding the way"
         case .budget: "Adding the numbers"
         case .clocks: "Putting the times together"
         default: "Making a list"

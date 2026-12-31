@@ -29,6 +29,10 @@ enum WebPage {
     static func weather(in place: String, show: Forecast.Part, day: String) async throws -> String {
         guard let found = await data(Forecast.search(place)) else { throw ToolError("The weather service couldn't be reached. Search the web instead.") }
         guard let spot = Forecast.spot(in: found, for: place) else { throw ToolError("No place called \(place) was found.") }
+        return try await weather(at: spot, show: show, day: day)
+    }
+
+    static func weather(at spot: Forecast.Spot, show: Forecast.Part, day: String) async throws -> String {
         let isFahrenheit = UnitTemperature(forLocale: .current) == .fahrenheit
         guard let answer = await data(Forecast.address(spot, isFahrenheit: isFahrenheit)),
               let lines = Forecast.lines(from: answer, place: spot.name, show: show, day: day, isFahrenheit: isFahrenheit) else { throw ToolError("There's no forecast for that. It goes one week ahead. Search the web instead.") }

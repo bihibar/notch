@@ -1,8 +1,7 @@
-import Charts
 import NotchCore
 import SwiftUI
 
-/// Draws an answer. The pieces are macOS's own, in the panel's two columns, straight on the glass.
+/// Draws an answer. Words are straight on the glass, and what's drawn is on cards as wide as the panel's fields.
 struct DrawingView: View {
     let drawing: Drawing
     /// While talking, an answer that's a single thing is in the middle. In a chat everything starts at the left.
@@ -14,25 +13,49 @@ struct DrawingView: View {
 
     var body: some View {
         let isCentered = mayCenter && drawing.isStatement
-        VStack(spacing: 18) {
+        VStack(spacing: 0) {
             ForEach(Array(drawing.pieces.enumerated()), id: \.offset) { index, piece in
-                Forming(order: index, isThere: isOld) { PieceView(piece: piece, isCentered: isCentered, pick: pick).equatable() }
+                // Cards are closer to each other than to words.
+                let isCard = piece.isCard, follows = index > 0 && drawing.pieces[index - 1].isCard
+                Forming(order: index, isThere: isOld) { PieceView(piece: piece, isCentered: isCentered, sky: sky(before: index), pick: pick).equatable() }
+                    .padding(.top, index == 0 ? 0 : isCard && follows ? 8 : 16)
             }
         }
-        .padding(.horizontal, PanelColumns.inset)
+        .padding(.horizontal, PanelColumns.answer)
         .frame(maxWidth: .infinity)
+    }
+}
+
+extension DrawingView {
+    /// The weather that the hours belong to.
+    private func sky(before index: Int) -> String? {
+        guard case .everyday(.hours) = drawing.pieces[index] else { return nil }
+        for case .everyday(.weather(let weather)) in drawing.pieces[..<index].reversed() { return weather.symbol }
+        return nil
+    }
+}
+
+extension Drawing.Piece {
+    /// It reaches the edges of the panel's fields. Words stay as far in as they are on a card.
+    var isCard: Bool {
+        switch self {
+        case .title, .text, .list, .icon, .stars, .quote, .tags, .keys, .split: false
+        case .stats(let all): all.count > 1
+        default: true
+        }
     }
 }
 
 private struct PieceView: View, Equatable {
     let piece: Drawing.Piece
     let isCentered: Bool
+    let sky: String?
     let pick: ((String) -> Void)?
 
     private var side: Alignment { isCentered ? .center : .leading }
 
     /// What's there stays as it is while more is written below it.
-    nonisolated static func == (old: Self, new: Self) -> Bool { old.piece == new.piece && old.isCentered == new.isCentered && (old.pick == nil) == (new.pick == nil) }
+    nonisolated static func == (old: Self, new: Self) -> Bool { old.piece == new.piece && old.isCentered == new.isCentered && old.sky == new.sky && (old.pick == nil) == (new.pick == nil) }
 
     var body: some View {
         switch piece {
@@ -49,8 +72,8 @@ private struct PieceView: View, Equatable {
         case .rings(let rings): RingsPiece(rings: rings)
         case .progress(let value, let label): ProgressPiece(value: value, label: label)
         case .steps(let steps, let now): StepsPiece(steps: steps, now: now)
-        case .path(let places): PathPiece(places: places, side: side)
-        case .rows(let rows): Lines(rows) { row in Line(title: row.title, detail: row.detail, end: row.end) }
+        case .path(let places): PathPiece(places: places)
+        case .rows(let rows): Lines(rows, spacing: 12) { row in Line(title: row.title, detail: row.detail, end: row.end) }.scene()
         case .list(let items, let isNumbered):
             Lines(Array(items.enumerated()).map { ListItem(mark: isNumbered ? "\($0.offset + 1)" : "", text: $0.element) }, spacing: 8) { item in
                 HStack(alignment: .firstTextBaseline, spacing: 10) {
@@ -65,7 +88,8 @@ private struct PieceView: View, Equatable {
                     Text(check.title).foregroundStyle(check.isDone ? .secondary : .primary).lineLimit(2).frame(maxWidth: .infinity, alignment: .leading)
                 }
             }
-        case .events(let events): EventsPiece(events: events)
+            .scene()
+        case .events(let events): EventsPiece(events: events).scene()
         case .people(let people):
             Lines(people) { person in
                 HStack(spacing: 10) {
@@ -74,7 +98,8 @@ private struct PieceView: View, Equatable {
                     Line(title: person.title, detail: person.detail, end: person.end)
                 }
             }
-        case .table(let lines): TablePiece(lines: lines)
+            .scene()
+        case .table(let lines): TablePiece(lines: lines).scene()
         case .icon(let symbol, let value, let label):
             HStack(spacing: 14) {
                 Image(systemName: symbol).symbolRenderingMode(.multicolor).font(.system(size: 34)).frame(height: 40).accessibilityHidden(true)
@@ -86,6 +111,7 @@ private struct PieceView: View, Equatable {
             }
             .frame(maxWidth: .infinity, alignment: side)
         case .days(let days): DaysPiece(days: days)
+        case .score(let sides) where sides.count > 1: EverydayView(piece: .match(.init(home: sides[0], away: sides[1])))
         case .score(let sides):
             HStack(spacing: 14) {
                 Text(sides[0].label).frame(maxWidth: .infinity, alignment: .trailing)
@@ -105,7 +131,7 @@ private struct PieceView: View, Equatable {
                 if !label.isEmpty { Text(label).foregroundStyle(.secondary).lineLimit(1) }
             }
             .font(.body).frame(maxWidth: .infinity, alignment: side).accessibilityElement(children: .ignore).accessibilityLabel("\(label) \(value.formatted()) of 5 stars")
-        case .countdown(let date, let label): CountdownPiece(date: date, label: label, side: side)
+        case .countdown(let date, let label): CountdownPiece(date: date, label: label)
         case .quote(let text, let by):
             VStack(alignment: isCentered ? .center : .leading, spacing: 6) {
                 Text("“\(text)”").font(.title3.weight(.medium)).lineSpacing(2).fixedSize(horizontal: false, vertical: true)
@@ -129,7 +155,7 @@ private struct PieceView: View, Equatable {
             .frame(maxWidth: .infinity, alignment: side)
         case .split: Divider().overlay(.white.opacity(0.12))
         case .choices(let choices): ChoicesPiece(choices: choices, pick: pick)
-        case .everyday(let piece): EverydayView(piece: piece)
+        case .everyday(let piece): EverydayView(piece: piece, sky: sky)
         }
     }
 }
@@ -171,21 +197,30 @@ private struct StatsPiece: View {
     let isCentered: Bool
 
     /// Less isn't always worse, so only more has a color.
-    private func color(_ change: String) -> Color { change.hasPrefix("+") ? .green : .secondary }
+    private func color(_ change: String) -> Color { change.hasPrefix("+") ? Color(hue: 0.38, saturation: 0.5, brightness: 1) : .white.opacity(0.65) }
 
     var body: some View {
-        HStack(alignment: .top, spacing: 12) {
-            ForEach(Array(stats.enumerated()), id: \.offset) { _, stat in
-                VStack(alignment: isCentered ? .center : .leading, spacing: 2) {
-                    HStack(alignment: .firstTextBaseline, spacing: 5) {
-                        // One number on its own is the whole answer.
-                        Text(stat.value).font(stats.count == 1 ? .system(size: 34, weight: .semibold) : .title.weight(.semibold)).monospacedDigit().minimumScaleFactor(0.5)
-                        if !stat.change.isEmpty { Text(stat.change).font(.callout.weight(.medium)).foregroundStyle(color(stat.change)).fixedSize() }
-                    }
-                    if !stat.label.isEmpty { Text(stat.label).font(.callout).foregroundStyle(.secondary) }
+        if let only = stats.first, stats.count == 1 {
+            // One number on its own is the whole answer.
+            VStack(alignment: isCentered ? .center : .leading, spacing: 0) {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Text(only.value).font(Say.big(44)).monospacedDigit().minimumScaleFactor(0.5)
+                    if !only.change.isEmpty { Text(only.change).font(Say.main).foregroundStyle(color(only.change)).fixedSize() }
                 }
-                .lineLimit(1).frame(maxWidth: .infinity, alignment: isCentered ? .center : .leading)
+                if !only.label.isEmpty { Text(only.label).font(Say.main).foregroundStyle(.white.opacity(0.65)) }
             }
+            .lineLimit(1).frame(maxWidth: .infinity, alignment: isCentered ? .center : .leading)
+        } else {
+            let hasChange = stats.contains { !$0.change.isEmpty }
+            LobeRow(items: stats, fill: .white.opacity(0.12), height: hasChange ? 92 : 78) { _, stat in
+                VStack(spacing: 0) {
+                    Text(stat.value).font(.system(size: 24, weight: .semibold)).monospacedDigit()
+                    Text(stat.label).font(Say.small).foregroundStyle(.white.opacity(0.65))
+                    if hasChange { Text(stat.change.isEmpty ? " " : stat.change).font(Say.small.weight(.semibold)).foregroundStyle(color(stat.change)) }
+                }
+                .lineLimit(1).minimumScaleFactor(0.5).padding(.horizontal, 10)
+            }
+            .scene(.plain, inset: 8) { Glow(.blue.opacity(0.35), size: 230) }
         }
     }
 }
@@ -195,67 +230,65 @@ private struct ChartPiece: View {
     let isLine: Bool
 
     var body: some View {
-        let top = points.indices.max { points[$0].value < points[$1].value } ?? 0, least = points.map(\.value).min() ?? 0
-        let bottom = isLine ? least : min(0, least), high = isLine ? points[top].value : max(0, points[top].value), room = max(high - bottom, 0.001)
-        Chart(Array(points.enumerated()), id: \.offset) { index, point in
+        let top = points.indices.max { points[$0].value < points[$1].value } ?? 0, chosen = isLine ? max(0, points.count - 1) : top
+        VStack(spacing: 0) {
+            if points.indices.contains(chosen) {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Text(points[chosen].text).font(.system(size: 28, weight: .semibold)).monospacedDigit()
+                    Text(points[chosen].label).font(Say.main).foregroundStyle(Hue.day.tint)
+                    Spacer(minLength: 0)
+                }
+                .lineLimit(1).minimumScaleFactor(0.6)
+            }
+            Spacer(minLength: 8)
             if isLine {
-                AreaMark(x: .value("", index), yStart: .value("", bottom - room * 0.15), yEnd: .value("", point.value))
-                    .foregroundStyle(LinearGradient(colors: [.white.opacity(0.22), .clear], startPoint: .top, endPoint: .bottom)).interpolationMethod(.monotone)
-                LineMark(x: .value("", index), y: .value("", point.value)).foregroundStyle(.white).lineStyle(StrokeStyle(lineWidth: 2, lineCap: .round)).interpolationMethod(.monotone)
-                if index == points.count - 1 { PointMark(x: .value("", index), y: .value("", point.value)).foregroundStyle(.white).symbolSize(36).annotation(position: .top, spacing: 4, overflowResolution: .init(x: .fit(to: .chart))) { number(point) } }
-            } else {
-                BarMark(x: .value("", index), y: .value("", point.value), width: .fixed(min(34, 200 / CGFloat(points.count)))).cornerRadius(4).foregroundStyle(.white.opacity(index == top ? 1 : 0.32))
-                    .annotation(position: .top, spacing: 4) { if index == top { number(point) } }
-            }
+                HStack { Text(points.first?.label ?? ""); Spacer(); Text(points.last?.label ?? "") }.font(Say.small).foregroundStyle(.white.opacity(0.65)).lineLimit(1)
+            } else { bars(top) }
         }
-        .chartYAxis(.hidden)
-        .chartXScale(domain: isLine ? -0.15...Double(points.count) - 0.75 : -0.5...Double(points.count) - 0.5)
-        .chartYScale(domain: (isLine ? bottom - room * 0.15 : bottom)...(high + room * 0.28))
-        .chartXAxis {
-            AxisMarks(values: points.count > 8 ? [0, points.count - 1] : Array(points.indices)) { mark in
-                AxisValueLabel(anchor: .top) { if let index = mark.as(Int.self), points.indices.contains(index) { Text(points[index].label).font(.caption).lineLimit(1).foregroundStyle(index == top && !isLine ? .primary : .secondary) } }
-            }
-        }
-        .frame(height: 104)
+        .frame(height: 150)
+        .scene(.plain) { if isLine { CourseArt(values: points.map(\.value), color: .blue, top: 74, bottom: 48) } else { Glow(.blue.opacity(0.4), size: 240) } }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(points.map { "\($0.label) \($0.text)" }.joined(separator: ", "))
     }
 
-    private func number(_ point: Drawing.Point) -> some View { Text(point.text).font(.callout.weight(.semibold)).monospacedDigit().foregroundStyle(.white) }
+    /// Each stands in its own glass. What's below nothing hangs from the line.
+    private func bars(_ top: Int) -> some View {
+        let most = max(0.001, points.map { abs($0.value) }.max() ?? 1), isMany = points.count > 8
+        return HStack(alignment: .bottom, spacing: isMany ? 3 : 8) {
+            ForEach(Array(points.enumerated()), id: \.offset) { index, point in
+                VStack(spacing: 6) {
+                    GeometryReader { place in
+                        let shape = RoundedRectangle(cornerRadius: min(14, place.size.width / 2), style: .continuous), isLess = point.value < 0
+                        ZStack(alignment: .bottom) {
+                            shape.fill(.white.opacity(0.07))
+                            shape.fill(LinearGradient(colors: (isLess ? [.orange, .red] : [Color(hue: 0.53, saturation: 0.55, brightness: 1), Color(hue: 0.62, saturation: 0.8, brightness: 0.95)]).map { $0.opacity(index == top || isLess ? 1 : 0.5) }, startPoint: .top, endPoint: .bottom))
+                                .overlay(alignment: .top) { if index == top { Capsule().fill(.white.opacity(0.75)).frame(height: 2.5).padding(.horizontal, min(8, place.size.width / 4)).padding(.top, 3) } }
+                                .frame(height: max(min(10, place.size.width), place.size.height * abs(point.value) / most))
+                        }
+                    }
+                    if !isMany || index == 0 || index == points.count - 1 { Text(point.label).font(Say.small).foregroundStyle(index == top ? .white : .white.opacity(0.6)).lineLimit(1).minimumScaleFactor(0.7).fixedSize(horizontal: isMany, vertical: true).frame(maxWidth: .infinity, alignment: isMany ? index == 0 ? .leading : .trailing : .center) } else { Text(" ").font(Say.small) }
+                }
+                .frame(maxWidth: 52)
+            }
+        }
+        .frame(maxWidth: .infinity)
+    }
 }
 
-/// Parts of a whole, with their names beside them.
+/// Parts of a whole. The largest is in the middle.
 private struct SharePiece: View {
     let points: [Drawing.Point]
 
     /// Blue, lighter for every part, like the light.
     private func color(_ index: Int) -> Color {
         let step = Double(index) / Double(max(1, points.count - 1))
-        return Color(hue: 0.6 - 0.05 * step, saturation: 0.85 - 0.72 * step, brightness: 1)
+        return Color(hue: 0.6 - 0.07 * step, saturation: 0.72 - 0.6 * step, brightness: 1)
     }
 
     var body: some View {
-        let all = points.reduce(0) { $0 + $1.value }
-        HStack(spacing: 22) {
-            Chart(Array(points.enumerated()), id: \.offset) { index, point in
-                SectorMark(angle: .value("", point.value), innerRadius: .ratio(0.64), angularInset: 1.2).cornerRadius(3).foregroundStyle(color(index))
-            }
-            .chartLegend(.hidden)
-            .frame(width: 104, height: 104)
-            VStack(spacing: 6) {
-                ForEach(Array(points.enumerated()), id: \.offset) { index, point in
-                    HStack(spacing: 8) {
-                        Circle().fill(color(index)).frame(width: 8, height: 8)
-                        Text(point.label).lineLimit(1)
-                        Spacer(minLength: 6)
-                        Text(point.value / max(all, 0.001), format: .percent.precision(.fractionLength(0))).foregroundStyle(.secondary).monospacedDigit()
-                    }
-                }
-            }
-            .font(.callout)
-        }
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(points.map { "\($0.label) \($0.text)" }.joined(separator: ", "))
+        let all = max(0.001, points.reduce(0) { $0 + $1.value }), most = points.max { $0.value < $1.value }
+        func part(_ point: Drawing.Point) -> String { (point.value / all).formatted(.percent.precision(.fractionLength(0))) }
+        return ArchShare(parts: points.enumerated().map { .init(label: $1.label, text: part($1), value: $1.value, color: color($0)) }, middle: most.map(part) ?? "", unit: most?.label ?? "")
     }
 }
 
@@ -264,25 +297,7 @@ private struct RankPiece: View {
 
     var body: some View {
         let most = max(points.map(\.value).max() ?? 1, 0.001)
-        VStack(spacing: 9) {
-            ForEach(Array(points.enumerated()), id: \.offset) { _, point in
-                VStack(spacing: 5) {
-                    HStack { Text(point.label).lineLimit(1); Spacer(); Text(point.text).foregroundStyle(.secondary).monospacedDigit() }.font(.callout.weight(.medium))
-                    Meter(value: point.value / most, isMain: point.value == most)
-                }
-            }
-        }
-    }
-}
-
-/// macOS draws its own in grey wherever the window isn't the active one, and the notch never is.
-struct Meter: View {
-    let value: Double
-    var isMain = true
-
-    var body: some View {
-        Capsule().fill(.white.opacity(0.14)).frame(height: 5)
-            .overlay(alignment: .leading) { GeometryReader { Capsule().fill(.white.opacity(isMain ? 1 : 0.5)).frame(width: max(5, $0.size.width * min(1, max(0, value)))) } }
+        VStack(spacing: 6) { ForEach(Array(points.enumerated()), id: \.offset) { _, point in Band(title: point.label, end: point.text, value: point.value / most, color: Color(hue: 0.6, saturation: 0.8, brightness: 0.95).opacity(point.value == most ? 1 : 0.7)) } }.scene(inset: 8)
     }
 }
 
@@ -290,21 +305,25 @@ private struct RingsPiece: View {
     let rings: [Drawing.Point]
 
     var body: some View {
+        let colors = [Color(hue: 0.96, saturation: 0.7, brightness: 1), Color(hue: 0.33, saturation: 0.65, brightness: 0.95), Color(hue: 0.52, saturation: 0.65, brightness: 1)]
         HStack(alignment: .top, spacing: 12) {
-            ForEach(Array(rings.enumerated()), id: \.offset) { _, ring in
+            ForEach(Array(rings.enumerated()), id: \.offset) { index, ring in
+                let color = colors[index % 3], value = min(1, max(0.02, ring.value))
                 VStack(spacing: 8) {
                     ZStack {
-                        Circle().stroke(.white.opacity(0.14), lineWidth: 7)
-                        Circle().trim(from: 0, to: max(0.01, ring.value)).stroke(.white, style: StrokeStyle(lineWidth: 7, lineCap: .round)).rotationEffect(.degrees(-90))
-                        Text(ring.text).font(.callout.weight(.semibold)).monospacedDigit().minimumScaleFactor(0.6).padding(.horizontal, 10)
+                        Circle().stroke(color.opacity(0.2), lineWidth: 11)
+                        Circle().trim(from: 0, to: value).stroke(AngularGradient(colors: [color.mix(.black, 0.35), color.mix(.white, 0.25)], center: .center, startAngle: .zero, endAngle: .degrees(360 * value)), style: StrokeStyle(lineWidth: 11, lineCap: .round)).rotationEffect(.degrees(-90))
+                        // The end of it, on top of its start once it's all the way around.
+                        Circle().fill(.white).frame(width: 7, height: 7).offset(y: -36).rotationEffect(.degrees(360 * value))
+                        Text(ring.text).font(Say.main).monospacedDigit().minimumScaleFactor(0.5).padding(.horizontal, 12)
                     }
-                    .frame(width: 68, height: 68)
-                    if !ring.label.isEmpty { Text(ring.label).font(.callout).foregroundStyle(.secondary) }
+                    .frame(width: 72, height: 72).padding(6)
+                    if !ring.label.isEmpty { Text(ring.label).font(Say.small).foregroundStyle(color.mix(.white, 0.35)) }
                 }
                 .lineLimit(1).frame(maxWidth: .infinity)
             }
         }
-        .padding(.top, 3)
+        .scene()
     }
 }
 
@@ -313,57 +332,57 @@ private struct ProgressPiece: View {
     let label: String
 
     var body: some View {
-        VStack(spacing: 7) {
-            HStack { Text(label).fontWeight(.medium).lineLimit(1); Spacer(); Text(value, format: .percent.precision(.fractionLength(0))).foregroundStyle(.secondary).monospacedDigit() }
-            Meter(value: value)
+        VStack(spacing: 12) {
+            HStack { Text(label).lineLimit(1); Spacer(); Text(value, format: .percent.precision(.fractionLength(0))).monospacedDigit() }.font(Say.main)
+            Track(value: value, color: .blue, height: 32)
         }
-        .font(.body)
+        .scene(.plain) { Glow(.blue.opacity(0.3), at: .bottomLeading, size: 260) }.accessibilityElement(children: .combine)
     }
 }
 
-/// Each name is under its mark, and the first and last are as far from the edges as from each other.
+/// What's done is lit, and it runs into the one it's at.
 private struct StepsPiece: View {
     let steps: [String]
     let now: Int
 
     var body: some View {
-        HStack(alignment: .top, spacing: 0) {
-            ForEach(Array(steps.enumerated()), id: \.offset) { index, step in
-                VStack(spacing: 7) {
-                    HStack(spacing: 5) {
-                        line(index > 0, isDone: index <= now)
+        let count = max(1, steps.count)
+        VStack(spacing: 8) {
+            GeometryReader { place in
+                let each = place.size.width / CGFloat(count), at = CGFloat(min(now, count - 1))
+                ZStack(alignment: .topLeading) {
+                    Capsule().fill(.black.opacity(0.26))
+                    Capsule().fill(LinearGradient(colors: [.blue.opacity(0.55), .blue], startPoint: .leading, endPoint: .trailing)).frame(width: now >= count ? place.size.width : each * (at + 0.5) + 18)
+                    ForEach(0..<count, id: \.self) { index in
                         Group {
-                            if index < now { Image(systemName: "checkmark.circle.fill").foregroundStyle(.white) }
-                            else if index == now { Image(systemName: "circle.inset.filled").foregroundStyle(.white) }
-                            else { Image(systemName: "circle").foregroundStyle(.white.opacity(0.35)) }
+                            if index < now { Image(systemName: "checkmark").font(.system(size: 13, weight: .heavy)) }
+                            else if index == now { Bead(color: .blue, width: 30, height: 30).overlay { Text("\(index + 1)").font(.system(size: 14, weight: .bold)).monospacedDigit() } }
+                            else { Goal(color: .white.opacity(0.5)) }
                         }
-                        .font(.system(size: 15)).frame(width: 16, height: 16)
-                        line(index < steps.count - 1, isDone: index < now)
+                        .position(x: each * (CGFloat(index) + 0.5), y: 18)
                     }
-                    Text(step).font(.callout.weight(index == now ? .semibold : .regular)).foregroundStyle(index == now ? .primary : .secondary)
-                        .lineLimit(2).multilineTextAlignment(.center).minimumScaleFactor(0.85).padding(.horizontal, 3)
                 }
-                .frame(maxWidth: .infinity)
+            }
+            .frame(height: 36)
+            HStack(alignment: .top, spacing: 0) {
+                ForEach(Array(steps.enumerated()), id: \.offset) { index, step in
+                    Text(step).font(Say.small.weight(index == now ? .semibold : .medium)).foregroundStyle(.white.opacity(index == now ? 1 : 0.65))
+                        .lineLimit(2).multilineTextAlignment(.center).minimumScaleFactor(0.8).padding(.horizontal, 3).frame(maxWidth: .infinity)
+                }
             }
         }
+        .scene()
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(now < steps.count ? "\(steps[now]), step \(now + 1) of \(steps.count)" : "All done")
     }
-
-    private func line(_ isShown: Bool, isDone: Bool) -> some View { Capsule().fill(.white.opacity(!isShown ? 0 : isDone ? 0.8 : 0.2)).frame(height: 1.5) }
 }
 
 private struct PathPiece: View {
-    let places: [String], side: Alignment
+    let places: [String]
 
     var body: some View {
-        HStack(spacing: 8) {
-            ForEach(Array(places.enumerated()), id: \.offset) { index, place in
-                if index > 0 { Image(systemName: "arrow.right").font(.caption.weight(.semibold)).foregroundStyle(.secondary).accessibilityLabel("to") }
-                Text(place).font(.body.weight(.medium)).lineLimit(2).multilineTextAlignment(.center).minimumScaleFactor(0.8)
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: side)
+        LobeRow(items: places, fill: .white.opacity(0.13), height: 56) { _, place in Text(place).font(places.count > 3 ? Say.small.weight(.semibold) : Say.main).lineLimit(2).multilineTextAlignment(.center).minimumScaleFactor(0.6).padding(.horizontal, 10) }
+            .scene(inset: 8).accessibilityElement(children: .ignore).accessibilityLabel(places.joined(separator: " to "))
     }
 }
 
@@ -415,32 +434,41 @@ private struct DaysPiece: View {
     let days: [Drawing.Day]
 
     var body: some View {
-        HStack(alignment: .top, spacing: 4) {
-            ForEach(Array(days.enumerated()), id: \.offset) { _, day in
-                VStack(spacing: 7) {
-                    Text(day.name).font(.callout).foregroundStyle(.secondary)
-                    if let symbol = day.symbol { Image(systemName: symbol).symbolRenderingMode(.multicolor).font(.system(size: 18)).frame(height: 22).accessibilityHidden(true) }
-                    Text(day.value).font(.body.weight(.semibold))
-                    if !day.low.isEmpty { Text(day.low).font(.callout).foregroundStyle(.secondary) }
-                }
-                .monospacedDigit().lineLimit(1).minimumScaleFactor(0.7).frame(maxWidth: .infinity)
+        let hasSymbol = days.contains { $0.symbol != nil }, hasLow = days.contains { !$0.low.isEmpty }
+        LobeRow(items: days, now: 0, fill: .white.opacity(0.1), height: 62 + (hasSymbol ? 34 : 0) + (hasLow ? 18 : 0)) { _, day in
+            VStack(spacing: 4) {
+                Text(day.name).font(Say.small).foregroundStyle(.white.opacity(0.65))
+                if hasSymbol { Group { if let symbol = day.symbol { Image(systemName: symbol).symbolRenderingMode(.multicolor).font(.system(size: 19)) } else { Color.clear } }.frame(height: 26).accessibilityHidden(true) }
+                Text(day.value).font(Say.main)
+                if hasLow { Text(day.low).font(Say.small).foregroundStyle(.white.opacity(0.65)) }
             }
+            .monospacedDigit().lineLimit(1).minimumScaleFactor(0.6).padding(.horizontal, 4)
         }
+        .scene(inset: 8)
     }
 }
 
+/// The sun comes up over the last day of waiting.
 private struct CountdownPiece: View {
-    let date: Date, label: String, side: Alignment
+    let date: Date, label: String
 
     var body: some View {
-        VStack(alignment: side.horizontal, spacing: 2) {
-            // Only moves as often as what it says does.
-            TimelineView(.periodic(from: date, by: abs(date.timeIntervalSinceNow) < 86400 ? 1 : 3600)) { context in
-                Text(Self.left(date.timeIntervalSince(context.date))).font(.system(size: 34, weight: .semibold)).monospacedDigit().minimumScaleFactor(0.6).lineLimit(1)
+        // Only moves as often as what it says does.
+        TimelineView(.periodic(from: date, by: abs(date.timeIntervalSinceNow) < 86400 ? 1 : 3600)) { context in
+            let left = date.timeIntervalSince(context.date), up = 1 - min(1, max(0, left / 86400)), hue = Hue.ember
+            VStack(spacing: 0) {
+                said(Self.left(left), hue.tint).font(Say.big(40)).monospacedDigit()
+                if !label.isEmpty { Text(label).font(Say.main).foregroundStyle(hue.tint) }
             }
-            if !label.isEmpty { Text(label).font(.callout).foregroundStyle(.secondary).lineLimit(1) }
+            .lineLimit(1).minimumScaleFactor(0.5).frame(maxWidth: .infinity).padding(.bottom, 50)
+            .scene(hue) {
+                GeometryReader { place in
+                    let y = place.size.height + 14 - 26 * up
+                    Glow(Color(hue: 0.13, saturation: 0.7, brightness: 1).opacity(0.75), at: .init(x: 0.5, y: y / place.size.height), size: 150)
+                    Circle().fill(LinearGradient(colors: [Color(hue: 0.16, saturation: 0.35, brightness: 1), Color(hue: 0.12, saturation: 0.75, brightness: 1)], startPoint: .top, endPoint: .bottom)).frame(width: 76, height: 76).position(x: place.size.width / 2, y: y)
+                }
+            }
         }
-        .frame(maxWidth: .infinity, alignment: side)
     }
 
     private static func left(_ seconds: TimeInterval) -> String {
@@ -466,8 +494,7 @@ private struct NotePiece: View {
             Image(systemName: symbol).foregroundStyle(color).accessibilityHidden(true)
             Text(text).font(.body.weight(.medium)).lineSpacing(1).fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading)
         }
-        .padding(12)
-        .background(tone == .info ? .white.opacity(0.1) : color.opacity(0.16), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .scene(.plain) { Glow(color.opacity(tone == .info ? 0.1 : 0.42), at: .leading, size: 240) }
     }
 }
 
@@ -483,8 +510,7 @@ private struct CodePiece: View {
             }
             .fixedSize()
         }
-        .padding(.leading, 12).padding([.trailing, .vertical], 8)
-        .background(.black.opacity(0.3), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .scene()
     }
 }
 
@@ -505,8 +531,7 @@ private struct LinkPiece: View {
                 .lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
                 Image(systemName: "arrow.up.right").font(.callout.weight(.semibold)).foregroundStyle(.secondary).accessibilityHidden(true)
             }
-            .padding(12)
-            .background(.white.opacity(isHovered ? 0.17 : 0.1), in: RoundedRectangle(cornerRadius: 14, style: .continuous)).contentShape(Rectangle())
+            .scene().brightness(isHovered ? 0.06 : 0).contentShape(Rectangle())
         }
         .buttonStyle(PressedButton())
         .onHover { isHovered = $0 }
@@ -516,20 +541,23 @@ private struct LinkPiece: View {
 private struct ColorsPiece: View {
     let colors: [Drawing.Swatch]
 
+    private static func color(_ hex: UInt32) -> Color { Color(.sRGB, red: Double(hex >> 16 & 0xFF) / 255, green: Double(hex >> 8 & 0xFF) / 255, blue: Double(hex & 0xFF) / 255) }
+
     var body: some View {
-        HStack(alignment: .top, spacing: 10) {
-            ForEach(Array(colors.enumerated()), id: \.offset) { _, swatch in
-                VStack(spacing: 5) {
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .fill(Color(.sRGB, red: Double(swatch.hex >> 16 & 0xFF) / 255, green: Double(swatch.hex >> 8 & 0xFF) / 255, blue: Double(swatch.hex & 0xFF) / 255))
-                        .overlay { RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(.white.opacity(0.2)) }.frame(height: 40)
-                    if !swatch.name.isEmpty { Text(swatch.name).font(.callout.weight(.medium)) }
-                    Text(String(format: "#%06X", swatch.hex)).font(.caption).foregroundStyle(.secondary).monospaced()
+        VStack(spacing: 8) {
+            HStack(spacing: 0) { ForEach(Array(colors.enumerated()), id: \.offset) { Self.color($0.element.hex) } }.frame(height: 64)
+                .clipShape(Lobes(count: colors.count)).overlay { Lobes(count: colors.count).stroke(.white.opacity(0.18)) }
+            HStack(alignment: .top, spacing: 5) {
+                ForEach(Array(colors.enumerated()), id: \.offset) { _, swatch in
+                    VStack(spacing: 1) {
+                        if !swatch.name.isEmpty { Text(swatch.name).font(Say.small.weight(.semibold)) }
+                        Text(String(format: "#%06X", swatch.hex)).font(.system(size: 11, weight: .medium)).foregroundStyle(.white.opacity(0.65)).textSelection(.enabled)
+                    }
+                    .lineLimit(1).minimumScaleFactor(0.6).padding(.horizontal, 4).frame(maxWidth: .infinity)
                 }
-                .lineLimit(1).minimumScaleFactor(0.7).frame(maxWidth: 110)
             }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.bottom, 4).scene(inset: 8)
     }
 }
 
@@ -575,7 +603,7 @@ private struct ChoicesPiece: View {
         HStack(spacing: 8) {
             ForEach(Array(choices.enumerated()), id: \.offset) { index, choice in WideButton(choice, isMain: index == 0) { pick?(choice) } }
         }
-        .disabled(pick == nil).opacity(pick == nil ? 0.5 : 1)
+        .disabled(pick == nil).opacity(pick == nil ? 0.5 : 1).padding(.horizontal, -PanelColumns.answer)
     }
 }
 

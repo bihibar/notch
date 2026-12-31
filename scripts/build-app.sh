@@ -40,6 +40,7 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
     <key>NSSpeechRecognitionUsageDescription</key><string>Notch turns what you say into text.</string>
     <key>NSAudioCaptureUsageDescription</key><string>Notch transcribes the other side of a call when you ask it to.</string>
     <key>NSCalendarsFullAccessUsageDescription</key><string>Notch checks and adds events when you ask.</string>
+    <key>NSLocationUsageDescription</key><string>Notch looks where you are when you ask about the weather, places nearby or the way somewhere.</string>
     <key>NSRemindersFullAccessUsageDescription</key><string>Notch adds reminders when you ask.</string>
     <key>NSAppleEventsUsageDescription</key><string>Notch controls Music and Spotify, and sends your replies to agents in Terminal, iTerm and Ghostty.</string>
     <key>NSHighResolutionCapable</key><true/>

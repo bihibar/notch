@@ -120,23 +120,19 @@ private final class Reeds: @unchecked Sendable {
 /// A small harmonium. Tilting the screen picks the note and moves the air.
 @MainActor @Observable
 final class Instrument {
-    struct Rising: Identifiable {
-        let id = UUID()
-        let note: Int
-        let start = Date()
-    }
-
     private(set) var angle: Double?
     /// Half steps above the lowest C, lowest first.
     private(set) var notes: [Int] = []
     /// Fingers are on the trackpad.
     private(set) var isTouched = false
-    private(set) var rising: [Rising] = []
+    /// Says how to play until someone does, and again after a while.
+    private(set) var showsHint = true
     @ObservationIgnored private let hinge = Hinge()
     @ObservationIgnored private let reeds = Reeds()
     @ObservationIgnored private var keys: HingeKeys?
     @ObservationIgnored private var isHeld = false
     @ObservationIgnored private var quiet: Timer?
+    @ObservationIgnored private var hint: Timer?
 
     var hasHinge: Bool { hinge != nil }
 
@@ -150,6 +146,7 @@ final class Instrument {
         hinge?.stop()
         reeds.stop()
         quiet?.invalidate()
+        hint?.invalidate()
     }
 
     private func tilt(to new: Double) {
@@ -180,9 +177,11 @@ final class Instrument {
         notes = new.sorted()
         // Without a note the last one fades with the air that's left.
         reeds.play(new)
-        rising.removeAll { Date().timeIntervalSince($0.start) > NotesAbove.life }
+        hint?.invalidate()
+        if new.isEmpty {
+            hint = .scheduledTimer(withTimeInterval: 2, repeats: false) { [weak self] _ in MainActor.assumeIsolated { self?.showsHint = true } }
+        } else if showsHint { showsHint = false }
         guard !added.isEmpty else { return }
-        rising = rising.suffix(14) + added.map(Rising.init(note:))
         // Felt under the fingers.
         if isTouched { NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now) }
     }
@@ -197,45 +196,118 @@ struct HarmoniumView: View {
             PageHeader(title: "Harmonium", back: back) {
                 if let angle = instrument.angle { LidPicture(angle: angle) }
             }
-            ZStack {
-                NotesAbove(notes: instrument.rising)
+            ZStack(alignment: .top) {
+                Keyboard(notes: Set(instrument.notes), press: instrument.press)
+                    .frame(height: Keyboard.height + 118)
+                    .accessibilityElement()
+                    .accessibilityLabel("Keyboard")
                 VStack(spacing: 2) {
-                    NoteName(notes: instrument.notes)
+                    NoteName(notes: instrument.notes).frame(height: 48)
                     Text(instrument.hasHinge ? "Tilt the screen, or play on the trackpad" : "Play on the trackpad, or press the keys").font(.callout).foregroundStyle(.secondary)
                         // Playing makes it plain, and the notes need the room.
-                        .opacity(instrument.rising.isEmpty ? 1 : 0).animation(.smooth(duration: 0.3), value: instrument.rising.isEmpty)
+                        .opacity(instrument.showsHint ? 1 : 0).animation(.smooth(duration: 0.3), value: instrument.showsHint)
                 }
+                .frame(height: 104)
+                .allowsHitTesting(false)
             }
-            .frame(height: 104)
-            Keyboard(notes: Set(instrument.notes))
-        }
-        // The notes above count as well, or the pointer would have to be right on the keys.
-        .overlay(alignment: .bottom) {
-            GeometryReader { area in
-                let top = area.size.height - Keyboard.height
-                Fingers(note: { $0.y < top ? nil : Keyboard.note(at: CGPoint(x: $0.x, y: $0.y - top), width: area.size.width) }, press: instrument.press)
-            }
-            .frame(height: Keyboard.height + 118)
         }
     }
 }
 
 /// What's sounding. A higher note rolls in from below, a lower one from above.
-private struct NoteName: View {
+///
+/// Looks like SwiftUI's own rolling numbers, which keep a blurred copy of each step: a few megabytes more for every few notes.
+private struct NoteName: NSViewRepresentable {
     let notes: [Int]
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    /// Stays while the sound fades.
-    @State private var last: [Int] = []
 
-    var body: some View {
-        let shown = notes.isEmpty ? last : notes
-        Text(shown.isEmpty ? "♪" : shown.map(HingeKeys.name(ofNote:)).joined(separator: " "))
-            .font(.system(size: 40, weight: .semibold, design: .rounded)).lineLimit(1).minimumScaleFactor(0.5)
-            .foregroundStyle(.white.opacity(notes.isEmpty ? 0.35 : 1))
-            .contentTransition(reduceMotion ? .opacity : .numericText(value: Double(shown.last ?? 0)))
-            .animation(.snappy(duration: 0.28), value: shown)
-            .animation(.smooth(duration: 0.5), value: notes.isEmpty)
-            .onChange(of: notes) { if !notes.isEmpty { last = notes } }
+    func makeNSView(context: Context) -> Roll { Roll() }
+    func updateNSView(_ view: Roll, context: Context) { view.show(notes) }
+
+    final class Roll: NSView {
+        private var notes: [Int] = []
+        private var name: CALayer?
+        private static let font: NSFont = {
+            let font = NSFont.systemFont(ofSize: 40, weight: .semibold)
+            return font.fontDescriptor.withDesign(.rounded).flatMap { NSFont(descriptor: $0, size: 40) } ?? font
+        }()
+
+        override init(frame: NSRect) {
+            super.init(frame: frame)
+            wantsLayer = true
+            layer?.opacity = 0.35
+            setAccessibilityElement(true)
+            setAccessibilityRole(.staticText)
+            turn(to: "♪", isUp: nil)
+        }
+
+        required init?(coder: NSCoder) { nil }
+
+        override func layout() {
+            super.layout()
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            name?.position = CGPoint(x: bounds.midX, y: bounds.midY)
+            CATransaction.commit()
+        }
+
+        func show(_ new: [Int]) {
+            // The last one stays, dimmed, while the sound fades.
+            CATransaction.begin()
+            CATransaction.setAnimationDuration(new.isEmpty ? 0.5 : 0.1)
+            layer?.opacity = new.isEmpty ? 0.35 : 1
+            CATransaction.commit()
+            guard !new.isEmpty, new != notes else { return }
+            let isUp = (new.last ?? 0) >= (notes.last ?? 0)
+            notes = new
+            turn(to: new.map(HingeKeys.name(ofNote:)).joined(separator: " "), isUp: isUp)
+        }
+
+        /// `isUp` is nil when there's nothing to come from.
+        private func turn(to text: String, isUp: Bool?) {
+            setAccessibilityValue(text)
+            let string = NSAttributedString(string: text, attributes: [.font: Self.font, .foregroundColor: NSColor.white]), size = string.size()
+            let layer = CALayer()
+            layer.bounds = CGRect(x: 0, y: 0, width: ceil(size.width), height: ceil(size.height))
+            layer.contentsScale = 2
+            layer.contents = NSImage(size: layer.bounds.size, flipped: false) { string.draw(in: $0); return true }.layerContents(forContentsScale: 2)
+            layer.position = CGPoint(x: bounds.midX, y: bounds.midY)
+            let old = name
+            name = layer
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            CATransaction.setCompletionBlock { old?.removeFromSuperlayer(); layer.filters = nil }
+            self.layer?.addSublayer(layer)
+            if let isUp {
+                let isStill = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion, way: CGFloat = isStill ? 0 : isUp ? 22 : -22
+                Self.roll(layer, from: -way, isComing: true, isStill: isStill)
+                if let old { Self.roll(old, from: way, isComing: false, isStill: isStill) }
+            }
+            CATransaction.commit()
+        }
+
+        private static func roll(_ layer: CALayer, from way: CGFloat, isComing: Bool, isStill: Bool) {
+            // Interrupted halfway, it goes on from there.
+            let now = layer.presentation() ?? layer
+            func move(_ key: String, _ from: Any, _ to: Any) -> CABasicAnimation {
+                let animation = CABasicAnimation(keyPath: key)
+                (animation.fromValue, animation.toValue) = (from, to)
+                return animation
+            }
+            let group = CAAnimationGroup()
+            let shift = isComing ? way : now.value(forKeyPath: "transform.translation.y") as? CGFloat ?? 0
+            group.animations = [move("opacity", isComing ? 0 : now.opacity, isComing ? 1 : 0), move("transform.translation.y", shift, isComing ? 0 : way)]
+            if !isStill, let type = NSClassFromString("CAFilter") as? NSObject.Type,
+               let blur = type.perform(NSSelectorFromString("filterWithType:"), with: "gaussianBlur")?.takeUnretainedValue() as? NSObject {
+                blur.setValue("melt", forKey: "name")
+                blur.setValue(0, forKey: "inputRadius")
+                layer.filters = [blur]
+                group.animations?.append(move("filters.melt.inputRadius", isComing ? 7 : 0, isComing ? 0 : 7))
+            }
+            group.duration = isComing ? 0.28 : 0.2
+            group.timingFunction = CAMediaTimingFunction(controlPoints: 0.2, 0.8, 0.2, 1)
+            layer.opacity = isComing ? 1 : 0
+            layer.add(group, forKey: "roll")
+        }
     }
 }
 
@@ -246,7 +318,7 @@ private struct LidPicture: View {
     var body: some View {
         // The number grows away from the laptop, so a third digit moves nothing.
         HStack(spacing: 3) {
-            Text("\(Int(angle))°").font(.callout).monospacedDigit().foregroundStyle(.secondary).contentTransition(.numericText(value: angle)).animation(.snappy(duration: 0.2), value: angle)
+            Text("\(Int(angle))°").font(.callout).monospacedDigit().foregroundStyle(.secondary)
                 .fixedSize().frame(width: 40, alignment: .trailing)
             Canvas { context, size in
                 let hinge = CGPoint(x: 14, y: size.height - 5), turn = angle * .pi / 180
@@ -264,128 +336,133 @@ private struct LidPicture: View {
     }
 }
 
-/// Notes rising from the keys that made them.
-private struct NotesAbove: View {
-    static let life = 1.8
-    let notes: [Instrument.Rising]
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var isOver = true
-
-    var body: some View {
-        TimelineView(.animation(paused: isOver)) { time in
-            Canvas { context, size in
-                for note in notes {
-                    let age = time.date.timeIntervalSince(note.start) / Self.life
-                    guard (0..<1).contains(age) else { continue }
-                    let seed = Double(note.id.hashValue & 0xFF) / 255, rise = reduceMotion ? 0.3 : 1 - pow(1 - age, 2)
-                    let x = Keyboard.middle(of: note.note, width: size.width) + (reduceMotion ? 0 : sin(age * 5 + seed * 6) * 7 * age)
-                    var layer = context
-                    layer.opacity = min(1, age * 10) * pow(1 - age, 1.2)
-                    layer.translateBy(x: x, y: size.height + 2 - rise * (size.height - 14))
-                    layer.rotate(by: .degrees(reduceMotion ? 0 : (seed - 0.5) * 36 * age))
-                    layer.draw(Text(Image(systemName: seed > 0.5 ? "music.note" : "music.quarternote.3")).font(.system(size: 13 + seed * 5, weight: .semibold)).foregroundStyle(Keyboard.light), at: .zero)
-                }
-            }
-        }
-        .allowsHitTesting(false)
-        .accessibilityHidden(true)
-        // Nothing is drawn again once they're gone.
-        .task(id: notes.last?.id) {
-            guard !notes.isEmpty else { return }
-            isOver = false
-            try? await Task.sleep(for: .seconds(Self.life + 0.1))
-            if !Task.isCancelled { isOver = true }
-        }
-    }
-}
-
-private struct Keyboard: View {
-    static let light = Color(red: 0.56, green: 0.74, blue: 1)
+/// The keys, and the notes that rise from them. macOS moves them by itself; drawn anew for every frame, they'd take more memory the longer
+/// someone plays.
+///
+/// The whole trackpad is the keyboard while the pointer is over it: each finger holds a key. A finger that slides up or down moves the
+/// pointer again. A mouse presses the keys one at a time.
+private struct Keyboard: NSViewRepresentable {
     static let height: CGFloat = 92
-    private static let gap: CGFloat = 2, blackHeight: CGFloat = 56
-    private static let white = (0..<HingeKeys.count).map(HingeKeys.note(ofKey:))
-    private static let black = (0..<25).filter { !white.contains($0) }
-
     let notes: Set<Int>
-
-    private static func step(_ width: CGFloat) -> CGFloat { (width + gap) / CGFloat(HingeKeys.count) }
-
-    static func middle(of note: Int, width: CGFloat) -> CGFloat {
-        let step = step(width)
-        if let key = white.firstIndex(of: note) { return (CGFloat(key) + 0.5) * step - gap / 2 }
-        return CGFloat(white.firstIndex(of: note + 1) ?? 0) * step - gap / 2
-    }
-
-    static func note(at point: CGPoint, width: CGFloat) -> Int {
-        let step = step(width)
-        if point.y < blackHeight, let note = black.first(where: { abs(middle(of: $0, width: width) - point.x) < step * 0.32 }) { return note }
-        return white[min(white.count - 1, max(0, Int(point.x / step)))]
-    }
-
-    var body: some View {
-        GeometryReader { area in
-            let width = area.size.width, step = Self.step(width)
-            ZStack(alignment: .topLeading) {
-                ForEach(Self.white, id: \.self) { key in
-                    self.key(key, isOn: notes.contains(key), base: Color(white: 0.93), radius: 5)
-                        .frame(width: step - Self.gap, height: Self.height)
-                        .offset(x: Self.middle(of: key, width: width) - (step - Self.gap) / 2)
-                }
-                ForEach(Self.black, id: \.self) { key in
-                    self.key(key, isOn: notes.contains(key), base: Color(white: 0.09), radius: 3.5)
-                        .frame(width: step * 0.62, height: Self.blackHeight)
-                        .offset(x: Self.middle(of: key, width: width) - step * 0.31)
-                }
-            }
-        }
-        .frame(height: Self.height)
-        // Follows the panel's own corners.
-        .clipShape(UnevenRoundedRectangle(topLeadingRadius: 3, bottomLeadingRadius: 13, bottomTrailingRadius: 13, topTrailingRadius: 3, style: .continuous))
-        .accessibilityElement()
-        .accessibilityLabel("Keyboard")
-    }
-
-    private func key(_ key: Int, isOn: Bool, base: Color, radius: CGFloat) -> some View {
-        let shape = UnevenRoundedRectangle(topLeadingRadius: 2, bottomLeadingRadius: radius, bottomTrailingRadius: radius, topTrailingRadius: 2, style: .continuous)
-        return shape.fill(base)
-            .overlay { shape.fill(LinearGradient(colors: [Self.light.opacity(0.55), Self.light], startPoint: .top, endPoint: .bottom)).opacity(isOn ? 1 : 0) }
-            .shadow(color: Self.light.opacity(isOn ? 0.7 : 0), radius: 9)
-            // At once when pressed, and slower to let go, like the sound.
-            .animation(isOn ? .easeOut(duration: 0.04) : .easeOut(duration: 0.35), value: isOn)
-    }
-}
-
-/// The whole trackpad is the keyboard while the pointer is over it: each finger holds a key. A finger that slides up or down
-/// moves the pointer again. A mouse presses the keys one at a time.
-private struct Fingers: NSViewRepresentable {
-    let note: (CGPoint) -> Int?
     let press: (Set<Int>, _ isTouch: Bool) -> Void
 
     func makeNSView(context: Context) -> Pad { Pad() }
-    func updateNSView(_ view: Pad, context: Context) { (view.note, view.press) = (note, press) }
+    func updateNSView(_ view: Pad, context: Context) { view.press = press; view.show(notes) }
     static func dismantleNSView(_ view: Pad, coordinator: ()) { view.letGo() }
 
     final class Pad: NSView {
-        var note: (CGPoint) -> Int? = { _ in nil }
+        private static let light = NSColor(red: 0.56, green: 0.74, blue: 1, alpha: 1).cgColor
+        private static let gap: CGFloat = 2, blackHeight: CGFloat = 56, life = 1.8
+        private static let white = (0..<HingeKeys.count).map(HingeKeys.note(ofKey:)), black = (0..<25).filter { !white.contains($0) }
+
         var press: (Set<Int>, _ isTouch: Bool) -> Void = { _, _ in }
+        private var shown: Set<Int> = []
+        private let keys = (0..<25).map { _ in CAShapeLayer() }
+        private lazy var symbols = ["music.note", "music.quarternote.3"].compactMap(Self.symbol)
+
         /// A finger, the key it's on, and how high on the trackpad it came down.
         private struct Finger {
             let identity: NSObjectProtocol, start: CGFloat
             var key: Int, isLeaving = false
         }
         private var fingers: [Finger] = []
-        private var keys: Set<Int> { Set(fingers.filter { !$0.isLeaving }.map { HingeKeys.note(ofKey: $0.key) }) }
+        private var touched: Set<Int> { Set(fingers.filter { !$0.isLeaving }.map { HingeKeys.note(ofKey: $0.key) }) }
         private var isPointerHeld = false
 
         override init(frame: NSRect) {
             super.init(frame: frame)
+            wantsLayer = true
             allowedTouchTypes = .indirect
             wantsRestingTouches = false
+            for (note, key) in keys.enumerated() {
+                key.fillColor = Self.color(of: note)
+                key.zPosition = Self.black.contains(note) ? 3 : 1
+                (key.shadowColor, key.shadowRadius, key.shadowOffset) = (Self.light, 8, .zero)
+                layer?.addSublayer(key)
+            }
         }
 
         required init?(coder: NSCoder) { nil }
 
-        override var isFlipped: Bool { true }
+        private static func color(of note: Int) -> CGColor { CGColor(gray: black.contains(note) ? 0.09 : 0.93, alpha: 1) }
+
+        /// In the color of the lit keys, twice as large as it's shown.
+        private static func symbol(_ name: String) -> CGImage? {
+            let shape = NSImage.SymbolConfiguration(pointSize: 32, weight: .semibold).applying(.init(paletteColors: [NSColor(cgColor: light) ?? .white]))
+            return NSImage(systemSymbolName: name, accessibilityDescription: nil)?.withSymbolConfiguration(shape)?.cgImage(forProposedRect: nil, context: nil, hints: nil)
+        }
+
+        // MARK: Drawing
+
+        private var step: CGFloat { (bounds.width + Self.gap) / CGFloat(HingeKeys.count) }
+
+        private func middle(of note: Int) -> CGFloat {
+            if let key = Self.white.firstIndex(of: note) { return (CGFloat(key) + 0.5) * step - Self.gap / 2 }
+            return CGFloat(Self.white.firstIndex(of: note + 1) ?? 0) * step - Self.gap / 2
+        }
+
+        override func layout() {
+            super.layout()
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            for (note, key) in keys.enumerated() {
+                let isBlack = Self.black.contains(note), width = isBlack ? step * 0.62 : step - Self.gap, height = isBlack ? Self.blackHeight : Keyboard.height
+                key.frame = NSRect(x: middle(of: note) - width / 2, y: Keyboard.height - height, width: width, height: height)
+                // The outer ones follow the panel's own corners. Up is up here, so what the shape calls its top is the bottom.
+                let radius: CGFloat = isBlack ? 3.5 : 5
+                key.path = UnevenRoundedRectangle(topLeadingRadius: note == 0 ? 13 : radius, bottomLeadingRadius: 2, bottomTrailingRadius: 2, topTrailingRadius: note == 24 ? 13 : radius,
+                                                  style: .continuous).path(in: key.bounds).cgPath
+                key.shadowPath = key.path
+            }
+            CATransaction.commit()
+        }
+
+        func show(_ notes: Set<Int>) {
+            let changed = notes.symmetricDifference(shown), new = notes.subtracting(shown)
+            shown = notes
+            for note in changed {
+                let isOn = notes.contains(note)
+                CATransaction.begin()
+                // At once when pressed, and slower to let go, like the sound.
+                CATransaction.setAnimationDuration(isOn ? 0.04 : 0.35)
+                keys[note].fillColor = isOn ? Self.light : Self.color(of: note)
+                keys[note].shadowOpacity = isOn ? 0.6 : 0
+                CATransaction.commit()
+            }
+            new.forEach(rise)
+        }
+
+        private func rise(from note: Int) {
+            guard bounds.width > 0, let image = symbols.randomElement() else { return }
+            let isStill = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion, size = CGFloat.random(in: 0.42...0.56), turn = Double.random(in: -0.3...0.3), phase = Double.random(in: 0...6)
+            let start = CGPoint(x: middle(of: note), y: Keyboard.height + 12), times = (0...18).map { Double($0) / 18 }
+            let layer = CALayer()
+            layer.contents = image
+            layer.bounds = CGRect(x: 0, y: 0, width: CGFloat(image.width) * size / 2, height: CGFloat(image.height) * size / 2)
+            layer.position = start
+            layer.opacity = 0
+            func way(_ key: String, _ value: (Double) -> Any) -> CAKeyframeAnimation {
+                let animation = CAKeyframeAnimation(keyPath: key)
+                animation.values = times.map(value)
+                return animation
+            }
+            let group = CAAnimationGroup()
+            group.animations = [
+                way("position") { t in NSValue(point: CGPoint(x: start.x + (isStill ? 0 : sin(t * 5 + phase) * 7 * t), y: start.y + (isStill ? 26 : (1 - pow(1 - t, 2)) * 90))) },
+                way("opacity") { t in min(1, t * 10) * pow(1 - t, 1.2) },
+                way("transform.rotation.z") { t in isStill ? 0 : turn * t },
+            ]
+            group.duration = Self.life
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            CATransaction.setCompletionBlock { layer.removeFromSuperlayer() }
+            self.layer?.addSublayer(layer)
+            layer.add(group, forKey: "rise")
+            CATransaction.commit()
+        }
+
+        // MARK: Playing
+
         override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
         override func touchesBegan(with event: NSEvent) { follow(event) }
@@ -401,10 +478,10 @@ private struct Fingers: NSViewRepresentable {
                 if abs(place.y - finger.start) > 0.18 { finger.isLeaving = true }
                 return finger
             }
-            let keys = keys
+            let notes = touched
             // Otherwise the pointer would wander off with the fingers.
-            hold(!keys.isEmpty)
-            press(keys, true)
+            hold(!notes.isEmpty)
+            press(notes, true)
         }
 
         private func hold(_ isHeld: Bool) {
@@ -424,7 +501,17 @@ private struct Fingers: NSViewRepresentable {
 
         override func mouseDown(with event: NSEvent) { click(event) }
         override func mouseDragged(with event: NSEvent) { click(event) }
-        override func mouseUp(with event: NSEvent) { if keys.isEmpty { press([], false) } }
-        private func click(_ event: NSEvent) { if keys.isEmpty { press(Set([note(convert(event.locationInWindow, from: nil))].compactMap { $0 }), false) } }
+        override func mouseUp(with event: NSEvent) { if touched.isEmpty { press([], false) } }
+
+        private func click(_ event: NSEvent) {
+            guard touched.isEmpty else { return }
+            press(Set([note(at: convert(event.locationInWindow, from: nil))].compactMap { $0 }), false)
+        }
+
+        private func note(at point: CGPoint) -> Int? {
+            guard point.y <= Keyboard.height else { return nil }
+            if point.y > Keyboard.height - Self.blackHeight, let note = Self.black.first(where: { abs(middle(of: $0) - point.x) < step * 0.32 }) { return note }
+            return Self.white[min(Self.white.count - 1, max(0, Int(point.x / step)))]
+        }
     }
 }

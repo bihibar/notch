@@ -11,6 +11,9 @@ if CommandLine.arguments.dropFirst().first == "hook" {
     exit(0)
 }
 
+// Notch itself runs this, to have a map drawn.
+if CommandLine.arguments.dropFirst().first == MapOrder.argument { MainActor.assumeIsolated { MapOrder.serve() } }
+
 // Writing to a Claude process that has quit should be an error to handle, not the end of the app.
 signal(SIGPIPE, SIG_IGN)
 

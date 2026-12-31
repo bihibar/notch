@@ -10,7 +10,7 @@ display without a notch, it hides at the top edge, leans out as the pointer come
 - **Beside the notch:** what your coding agents are doing, most urgent first.
 - **Agents, wherever they run:** Claude Code, Codex, OpenCode, Gemini CLI, Cursor, Amp, Aider and others, in a terminal, Conductor, T3 Code, the
   Claude app or an editor. Each shows its project, the app it runs in, and whether it's working, done or needs you.
-- **Dictate:** hold the 🌐 (Fn) key and talk, or press it twice and once more when you're done. What you said goes in where the cursor is, in any app.
+- **Dictate:** hold the 🌐 (Fn) key and talk, or press it twice and once more when you're done. What you said goes in where the cursor is, in any app. ⌃⌥V types the last one again. Correct a name it got wrong, and it writes it your way from then on; `~/.notch/words.txt` has what it learned, and takes short forms of your own.
   If no text field is selected, or an app won't take it, Notch keeps your words and shows a Copy button.
   Escape throws it away. All of it happens on your Mac. Needs macOS 26.
 - **Talk:** press ⇧⌥Space, or the microphone, and speak. Your words appear as you say them, the answer replaces them as text, and it listens
@@ -31,6 +31,7 @@ display without a notch, it hides at the top edge, leans out as the pointer come
 - **Drawn answers:** where a picture says more than a sentence, the answer is one: charts, tables, timelines, steps, recipes, bills, flights, clocks, translations and
   about fifty others.
 - **Weather and currencies:** asked for the weather or an amount in another currency, it gets today's real numbers.
+- **Where you are:** "coffee near me", "how long to the airport" and "remind me to buy milk when I get to the shop" work as they are, with a map. It asks for your location the first time a question needs it, and never looks otherwise.
 - **Running agents:** click one to read its last message and answer it from the notch, in Claude, Conductor, T3 Code, Terminal, iTerm and Ghostty. Others open.
 - **Pictures and the screen:** paste, drop or pick a picture, attach the screen, or ask "what's on my screen?"
 - **Your apps:** Settings > Apps has a switch for each app with agents, and a pin for the one that gets a button on the front page.
@@ -100,7 +101,7 @@ An answer that's drawn is plain text, such as `bars: Mon 4 | Tue 7`, which Notch
 only links to websites open. `Drawing.swift` and `Everyday.swift` list every piece.
 
 The weather comes from [Open-Meteo](https://open-meteo.com) and exchange rates from [ExchangeRate-API](https://www.exchangerate-api.com), both without an account. They get the name of the
-place or the currency, and nothing else about you. If you don't name a place, it's the city of your Mac's time zone.
+place or the currency, and nothing else about you. If you don't name a place, it's the city of your Mac's time zone. Places, directions and maps come from Apple Maps. Your location goes to Apple for those and, rounded to about two kilometers, to Open-Meteo for the weather. The AI gets names and distances, not coordinates.
 
 Speech is turned into text on your Mac on macOS 26. Earlier versions may use Apple's servers for some languages.
 

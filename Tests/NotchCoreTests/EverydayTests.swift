@@ -74,7 +74,7 @@ final class EverydayTests: XCTestCase {
         XCTAssertEqual(today[0], "weather: Oslo | partly | -2° | Partly cloudy | 2° | -4°")
         XCTAssertEqual(today[1], "hour: 10:00 | snow | 10° | 40%")
         XCTAssertEqual(today.count, 8)
-        XCTAssertEqual(today.last, "(Only if asked: feels like -8°, humidity 91%, wind 21 km/h.)")
+        XCTAssertEqual(today.last, "(Only if asked: feels like -8°, humidity 91%, wind 21 km/h, chance of rain later 22:00 40%.)")
         let week = try XCTUnwrap(Forecast.lines(from: answer, place: "Oslo", show: .week))
         XCTAssertEqual(week, "title: Oslo\nforecast: Today | partly | -4 | 2\nforecast: Sat | rain | 0 | 3")
         XCTAssertEqual(Forecast.lines(from: answer, place: "Oslo", show: .sun), "sun: 09:18 | 15:22 | Europe/Oslo")

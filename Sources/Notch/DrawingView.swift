@@ -268,7 +268,7 @@ private struct ChartPiece: View {
                     }
                     if !isMany || index == 0 || index == points.count - 1 { Text(point.label).font(Say.small).foregroundStyle(index == top ? .white : .white.opacity(0.6)).lineLimit(1).minimumScaleFactor(0.7).fixedSize(horizontal: isMany, vertical: true).frame(maxWidth: .infinity, alignment: isMany ? index == 0 ? .leading : .trailing : .center) } else { Text(" ").font(Say.small) }
                 }
-                .frame(maxWidth: 52)
+                .frame(maxWidth: 72)
             }
         }
         .frame(maxWidth: .infinity)

@@ -47,8 +47,11 @@ struct AskView: View {
         return MessageView(message: message, drawing: message.isUser ? Drawing("") : assistant.drawing(of: message, isWhole: isWhole), isWhole: isWhole, pick: pick).equatable()
     }
 
+    /// The weather with its hours, and the question above it.
+    private static let room: CGFloat = 410
+
     private var conversation: some View {
-        FittedHeight(limit: 340) { ScrollView {
+        FittedHeight(limit: Self.room) { ScrollView {
             // An answer belongs to its question, so the next question is further away.
             VStack(alignment: .leading, spacing: 18) {
                 ForEach(assistant.messages) { view(of: $0).padding(.top, $0.isUser && $0.id != assistant.messages.first?.id ? 10 : 0) }.melts()
@@ -63,7 +66,7 @@ struct AskView: View {
         // Lines leaving at the top fade out instead of being cut.
         .mask {
             VStack(spacing: 0) {
-                LinearGradient(colors: [.black.opacity(height > 340 ? 0 : 1), .black], startPoint: .top, endPoint: .bottom).frame(height: 18)
+                LinearGradient(colors: [.black.opacity(height > Self.room ? 0 : 1), .black], startPoint: .top, endPoint: .bottom).frame(height: 18)
                 Color.black
             }
         }

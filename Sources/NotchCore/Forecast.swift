@@ -77,7 +77,11 @@ public enum Forecast {
             let sky = sky(hourly.weather_code[index] ?? 3, isDay: index >= hourly.is_day.count || hourly.is_day[index] != 0), rain = index < hourly.precipitation_probability.count ? hourly.precipitation_probability[index] : nil
             lines.append("hour: \(hourly.time[index].suffix(5)) | \(sky.symbol) | \(degrees(hourly.temperature_2m[index]))" + (rain.map { " | \(Int($0))%" } ?? ""))
         }
-        if asked == today { lines.append("(Only if asked: feels like \(degrees(now.apparent_temperature)), humidity \(Int(now.relative_humidity_2m))%, wind \(Int(now.wind_speed_10m.rounded())) \(isFahrenheit ? "mph" : "km/h").)") }
+        if asked == today {
+            // The hours shown may end before the evening.
+            let later = hours.dropFirst(12).filter { hourly.time[$0].hasPrefix(today) && $0 < hourly.precipitation_probability.count }.enumerated().filter { $0.offset % 3 == 0 }.map { "\(hourly.time[$0.element].suffix(5)) \(Int(hourly.precipitation_probability[$0.element] ?? 0))%" }
+            lines.append("(Only if asked: feels like \(degrees(now.apparent_temperature)), humidity \(Int(now.relative_humidity_2m))%, wind \(Int(now.wind_speed_10m.rounded())) \(isFahrenheit ? "mph" : "km/h")\(later.isEmpty ? "" : ", chance of rain later " + later.joined(separator: ", ")).)")
+        }
         return lines.joined(separator: "\n")
     }
 

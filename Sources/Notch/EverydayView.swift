@@ -487,8 +487,11 @@ struct ArchShare: View {
             GeometryReader { place in
                 let arch = Arch(top: 29, rise: 86, beyond: -50), end = 14.5 / arch.length(place.size.width)
                 Glow(parts.first?.color.opacity(0.28) ?? .clear, at: .top, size: 170)
+                // Even the smallest has room for a whole bead, which the others give up.
+                let least = end * 2 + 0.001, small = parts.filter { max(0, $0.value) / all < least }, rest = max(0.001, all - small.reduce(0) { $0 + max(0, $1.value) })
+                let shares = parts.map { max(0, $0.value) / all < least ? least : max(0, $0.value) / rest * (1 - least * CGFloat(small.count)) }
                 ForEach(Array(parts.enumerated()), id: \.offset) { index, part in
-                    let from = CGFloat(parts.prefix(index).reduce(0) { $0 + max(0, $1.value) } / all) + end, to = from + CGFloat(max(0, part.value) / all) - end * 2
+                    let from = shares.prefix(index).reduce(0, +) + end, to = from + shares[index] - end * 2
                     arch.part(from, max(from + 0.0001, to)).stroke(part.color, style: StrokeStyle(lineWidth: 25, lineCap: .round))
                     // Glass is lighter along its upper edge.
                     Arch(top: 22, rise: 90, beyond: -43, from: from, to: max(from + 0.0001, to)).stroke(.white.opacity(0.3), style: StrokeStyle(lineWidth: 3, lineCap: .round))
@@ -954,13 +957,20 @@ private struct DatePiece: View {
 private struct MonthPiece: View {
     let month: Everyday.Month
 
-    /// Marked days beside each other are one capsule.
-    private func week(holds: @escaping (Int) -> Bool = { _ in false }, @ViewBuilder _ day: @escaping (Int) -> some View) -> some View {
+    private func week(@ViewBuilder _ day: @escaping (Int) -> some View) -> some View {
         HStack(spacing: 0) {
             ForEach(0..<7, id: \.self) { place in
-                if place > 0 { if holds(place) { Rectangle().fill(Color(white: 0.94)).frame(height: 26).padding(.horizontal, -13) } else { Spacer(minLength: 0) } }
-                day(place).zIndex(1)
+                if place > 0 { Spacer(minLength: 0) }
+                day(place)
             }
+        }
+    }
+
+    /// Marked days beside each other are one capsule.
+    private func runs(_ isMarked: (Int) -> Bool) -> [ClosedRange<Int>] {
+        (0..<7).reduce(into: []) { runs, place in
+            guard isMarked(place) else { return }
+            if let last = runs.last, last.upperBound == place - 1 { runs[runs.count - 1] = last.lowerBound...place } else { runs.append(place...place) }
         }
     }
 
@@ -978,11 +988,19 @@ private struct MonthPiece: View {
             VStack(spacing: 2) {
                 week { Text(names[($0 + calendar.firstWeekday - 1) % 7]).font(.caption).foregroundStyle(.secondary).frame(width: 26) }
                 ForEach(0..<((empty + count + 6) / 7), id: \.self) { row in
-                    week(holds: { place in let day = row * 7 + place - empty + 1; return day <= count && month.marked.contains(day) && month.marked.contains(day - 1) }) { place in
+                    week { place in
                         let day = row * 7 + place - empty + 1, isMarked = month.marked.contains(day) && day <= count
                         Text((1...count).contains(day) ? "\(day)" : " ").font(.callout.weight(isMarked || day == today ? .semibold : .regular)).monospacedDigit()
                             .foregroundStyle(isMarked ? .black : day == today ? .red : .white.opacity(0.8))
-                            .frame(width: 26, height: 26).background { if isMarked { Circle().fill(Color(white: 0.94)) } }
+                            .frame(width: 26, height: 26)
+                    }
+                    .background {
+                        GeometryReader { space in
+                            let step = (space.size.width - 26) / 6
+                            ForEach(runs { let day = row * 7 + $0 - empty + 1; return day <= count && month.marked.contains(day) }, id: \.lowerBound) { run in
+                                Capsule().fill(Color(white: 0.94)).frame(width: 26 + step * CGFloat(run.count - 1)).offset(x: step * CGFloat(run.lowerBound))
+                            }
+                        }
                     }
                 }
             }

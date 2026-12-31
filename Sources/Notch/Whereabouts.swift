@@ -76,16 +76,25 @@ enum Whereabouts {
 
     /// A place by its name: one that came up, or the best match on the map, near the user if it's known where that is.
     private static func find(_ name: String, around place: CLLocation? = nil) async throws -> (name: String, location: CLLocation) {
+        let own = name.lowercased().split { !$0.isLetter }.filter { !["my", "the", "our"].contains($0) }
+        if own.count == 1, ["home", "house", "work", "office", "flat", "apartment"].contains(own[0]) { throw ToolError("The map doesn't know the user's own places. Use the address you remember, or ask for it once and remember it.") }
         if let known = spots[key(name)] { return (name, CLLocation(latitude: known.latitude, longitude: known.longitude)) }
         let around = place ?? last
         let center = around ?? CLLocation(latitude: 0, longitude: 0), meters: Double = around == nil ? 5_000_000 : 20_000
         async let places = search(name, around: center, meters: meters, onlyPlaces: true)
         let all = try await search(name, around: center, meters: meters) + ((try? await places) ?? [])
-        // "Lisbon Airport" isn't Lisbon: the one with the most of its words in the name, and the first of those.
-        let words = name.lowercased().split { !$0.isLetter && !$0.isNumber }
-        func fit(_ item: MKMapItem) -> Int { let text = ((item.name ?? "") + " " + (item.placemark.title ?? "") + " " + (kind(item) ?? "")).lowercased(); return words.count { text.contains($0) } }
-        let best = all.map(fit).max()
-        guard let item = all.first(where: { fit($0) == best }), let location = item.placemark.location else { throw ToolError("Apple Maps knows no \(name).") }
+        // "Lisbon Airport" isn't Lisbon: the one with the most of its words, and one that is an airport before a street named after it.
+        func plain(_ text: String) -> String { text.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: nil) }
+        let words = plain(name).split { !$0.isLetter && !$0.isNumber }
+        func fit(_ item: MKMapItem) -> Int {
+            let kind = plain(kind(item) ?? ""), text = plain((item.name ?? "") + " " + (item.placemark.title ?? "")) + " " + kind
+            return words.count { text.contains($0) } * 2 + (words.contains { kind.contains($0) } ? 1 : 0)
+        }
+        let best = all.map(fit).max(), fitting = all.filter { fit($0) == best && $0.placemark.location != nil }
+        func away(_ item: MKMapItem) -> Double { around.flatMap { item.placemark.location?.distance(from: $0) } ?? 0 }
+        // Apple's order, unless another is much nearer: "the castle" is the one in town.
+        let nearest = fitting.min { away($0) < away($1) }
+        guard let item = nearest.flatMap({ near in fitting.first.map { away($0) > away(near) * 4 ? near : $0 } }), let location = item.placemark.location else { throw ToolError("Apple Maps knows no \(name).") }
         let found = clean(item.name ?? name)
         remember(found, location.coordinate)
         return (found, location)
@@ -119,7 +128,7 @@ enum Whereabouts {
         routes[key(end.name)] = sketch
         let minutes = max(1, Int((time / 60).rounded())), arrives = Date().addingTimeInterval(time).formatted(date: .omitted, time: .shortened)
         let long = minutes < 60 ? "\(minutes) min" : minutes % 60 == 0 ? "\(minutes / 60) h" : "\(minutes / 60) h \(minutes % 60) min"
-        return "trip: \(start.name) | \(end.name) | \(long) | \(distance(meters)) | \(symbol)\n(Leaving now, that's there at \(arrives).)"
+        return "trip: \(start.name) | \(end.name) | \(long) | \(distance(meters)) | there at \(arrives) | \(symbol)"
     }
 
     /// For a reminder that comes up at a place.
@@ -285,14 +294,57 @@ struct MapPicture: View {
     }
 
     private static func draw(_ map: MapSketch, _ size: CGSize) async -> Picture? {
+        let area = map.area, spots = map.pins + (map.here.map { [$0] } ?? []) + map.line
+        let order = MapOrder(area: [area.center.latitude, area.center.longitude, area.span.latitudeDelta, area.span.longitudeDelta], width: size.width, height: size.height, spots: spots.map { [$0.latitude, $0.longitude] })
+        guard let made = await order.send(), made.points.count == spots.count, let image = NSImage(data: made.image) else { return nil }
+        image.size = size
+        let points = made.points.map { CGPoint(x: $0[0], y: $0[1]) }, first = map.pins.count
+        return Picture(image: image, pins: Array(points[..<first]), here: map.here == nil ? nil : points[first], line: Array(points[(first + (map.here == nil ? 0 : 1))...]))
+    }
+}
+
+/// A map to draw, by a second Notch that ends once it's drawn: MapKit keeps about 80 MB for as long as the process that used it runs.
+struct MapOrder: Codable, Sendable {
+    struct Made: Codable { var image: Data, points: [[Double]] }
+    static let argument = "map"
+
+    var area: [Double], width: Double, height: Double, spots: [[Double]]
+
+    func send() async -> Made? {
+        guard let program = Bundle.main.executableURL, let order = try? JSONEncoder().encode(self) else { return nil }
+        return await Task.detached(priority: .userInitiated) { () -> Made? in
+            let process = Process(), into = Pipe(), out = Pipe()
+            (process.executableURL, process.arguments) = (program, [Self.argument])
+            (process.standardInput, process.standardOutput, process.standardError) = (into, out, FileHandle.nullDevice)
+            guard (try? process.run()) != nil else { return nil }
+            try? into.fileHandleForWriting.write(contentsOf: order)
+            try? into.fileHandleForWriting.close()
+            let answer = out.fileHandleForReading.readDataToEndOfFile()
+            return try? JSONDecoder().decode(Made.self, from: answer)
+        }.value
+    }
+
+    /// The second Notch: reads the order, writes the picture, and ends.
+    @MainActor static func serve() -> Never {
+        guard let order = try? JSONDecoder().decode(MapOrder.self, from: FileHandle.standardInput.readDataToEndOfFile()), order.area.count == 4 else { exit(1) }
+        // Without a connection it would wait for much longer.
+        DispatchQueue.global().asyncAfter(deadline: .now() + 12) { exit(1) }
         let options = MKMapSnapshotter.Options()
-        (options.region, options.size, options.appearance) = (map.area, size, NSAppearance(named: .darkAqua))
+        options.region = MKCoordinateRegion(center: CLLocationCoordinate2D(latitude: order.area[0], longitude: order.area[1]), span: MKCoordinateSpan(latitudeDelta: order.area[2], longitudeDelta: order.area[3]))
+        (options.size, options.appearance) = (CGSize(width: order.width, height: order.height), NSAppearance(named: .darkAqua))
         let look = MKStandardMapConfiguration(elevationStyle: .flat, emphasisStyle: .muted)
         look.pointOfInterestFilter = .excludingAll
         options.preferredConfiguration = look
-        guard let shot = try? await MKMapSnapshotter(options: options).start() else { return nil }
-        // It counts from the bottom on a Mac.
-        func spot(_ place: CLLocationCoordinate2D) -> CGPoint { let point = shot.point(for: place); return CGPoint(x: point.x, y: size.height - point.y) }
-        return Picture(image: shot.image, pins: map.pins.map(spot), here: map.here.map(spot), line: map.line.map(spot))
+        let snapshotter = MKMapSnapshotter(options: options)
+        snapshotter.start { shot, _ in
+            guard let shot, let bitmap = shot.image.cgImage(forProposedRect: nil, context: nil, hints: nil), let image = NSBitmapImageRep(cgImage: bitmap).representation(using: .png, properties: [:]) else { exit(1) }
+            // It counts from the bottom on a Mac.
+            let points = order.spots.map { place in let point = shot.point(for: CLLocationCoordinate2D(latitude: place[0], longitude: place[1])); return [point.x, order.height - point.y] }
+            guard let answer = try? JSONEncoder().encode(Made(image: image, points: points)) else { exit(1) }
+            FileHandle.standardOutput.write(answer)
+            exit(0)
+        }
+        withExtendedLifetime(snapshotter) { RunLoop.main.run() }
+        exit(0)
     }
 }

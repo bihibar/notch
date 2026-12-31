@@ -119,6 +119,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         greet()
     }
 
+    /// The one it's on. With several, it goes where the pointer is, since that's where it would be needed.
+    private var screen: CGDirectDisplayID = 0
+
+    private static func number(of screen: NSScreen) -> CGDirectDisplayID {
+        screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID ?? 0
+    }
+
+    private static func screen(under pointer: NSPoint) -> NSScreen? { NSScreen.screens.first { NSMouseInRect(pointer, $0.frame, false) } }
+
     /// Without a notch there may be nothing to see. Comes out for a moment, to show where it is.
     private func greet() {
         guard !model.hasNotch else { return }
@@ -129,10 +138,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    /// Only without a notch, where the place to point at comes out to meet the pointer.
+    /// Only without a notch, where the place to point at comes out to meet the pointer, and with several screens. A MacBook on its own
+    /// isn't woken by every movement of the mouse.
     private func followFromAfar() {
-        guard model.hasNotch == approaching.isEmpty else { return }
-        guard approaching.isEmpty else {
+        let follows = !model.hasNotch || NSScreen.screens.count > 1
+        guard follows == approaching.isEmpty else { return }
+        guard follows else {
             approaching.compactMap { $0 }.forEach(NSEvent.removeMonitor)
             approaching = []
             shell.attract(Magnet())
@@ -146,8 +157,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func approach() {
-        guard !model.hasNotch, !model.isExpanded else { return }
-        let pointer = NSEvent.mouseLocation, frame = panel.frame, size = model.collapsedSize
+        guard !model.isExpanded else { return }
+        let pointer = NSEvent.mouseLocation
+        // Not while it's still closing on the other one.
+        if tracking.isEmpty, let under = Self.screen(under: pointer), Self.number(of: under) != screen { move(to: under, isArriving: true) }
+        guard !model.hasNotch else { return }
+        // It has come a little further out than the sensor reaches.
+        if NSEvent.pressedMouseButtons == 0, panelArea.contains(pointer) { trackPointer() }
+        guard !model.isExpanded else { return }
+        let frame = panel.frame, size = model.collapsedSize
         shell.attract(model.isAway || !NSMouseInRect(pointer, NSRect(x: frame.minX, y: frame.minY, width: frame.width, height: frame.height + 10), false)
             ? Magnet() : Magnet(x: pointer.x - frame.midX, y: frame.maxY - pointer.y, width: size.width, height: size.height))
     }
@@ -341,8 +359,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc private func placePanel() {
-        guard let screen = NSScreen.screens.first(where: { $0.safeAreaInsets.top > 0 }) ?? NSScreen.screens.first
-        else { return }
+        let screens = NSScreen.screens, old = screen
+        // Open, it stays where it is.
+        guard let new = (model.isExpanded ? screens.first { Self.number(of: $0) == old } : nil) ?? Self.screen(under: NSEvent.mouseLocation)
+            ?? screens.first(where: { $0.safeAreaInsets.top > 0 }) ?? screens.first else { return }
+        move(to: new, isArriving: false)
+        if old != 0, old != screen { greet() }
+    }
+
+    private func move(to screen: NSScreen, isArriving: Bool) {
+        self.screen = Self.number(of: screen)
+        video.screen = self.screen
         if let left = screen.auxiliaryTopLeftArea, let right = screen.auxiliaryTopRightArea {
             model.hasNotch = true
             model.notchSize = CGSize(width: right.minX - left.maxX, height: screen.safeAreaInsets.top)
@@ -354,7 +381,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let size = CGSize(width: min(680, screen.frame.width), height: min(800, screen.frame.height))
         panel.setFrame(NSRect(x: (screen.frame.midX - size.width / 2).rounded(), y: screen.frame.maxY - size.height,
                               width: size.width, height: size.height), display: true)
-        shell.place()
+        shell.place(isArriving: isArriving)
         placeSensor()
         followFromAfar()
         swipe?.place(at: CGPoint(x: panel.frame.midX, y: panel.frame.maxY - 8))

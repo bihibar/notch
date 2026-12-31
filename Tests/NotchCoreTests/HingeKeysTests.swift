@@ -21,6 +21,14 @@ final class HingeKeysTests: XCTestCase {
         XCTAssertLessThanOrEqual(changes, 1)
     }
 
+    func testFingersReachEveryKey() {
+        XCTAssertEqual(Set(stride(from: 0.0, through: 1, by: 0.01).map { HingeKeys.key(at: $0) }), Set(0..<HingeKeys.count))
+        let edge = 3.0 / 15
+        XCTAssertEqual(HingeKeys.key(at: edge - 0.005, from: 3), 3)
+        XCTAssertEqual(HingeKeys.key(at: edge + 0.005, from: 2), 2)
+        XCTAssertEqual(HingeKeys.key(at: edge + 0.05, from: 2), 3)
+    }
+
     func testNamesAndInvitation() {
         XCTAssertEqual((0..<8).map { HingeKeys.name(ofNote: HingeKeys.note(ofKey: $0)) }, ["C", "D", "E", "F", "G", "A", "B", "C"])
         XCTAssertEqual(HingeKeys.note(ofKey: 14), 24)

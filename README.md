@@ -5,7 +5,7 @@ A small macOS app that lives in the notch. It shows what your coding agents are 
 ![Notch showing a weather forecast, a day's schedule and a week in numbers](docs/notch.jpg)
 
 **Needs** a Mac with Apple silicon and macOS 14 or later. Dictation, calls and open-ended conversation need macOS 26. On a
-display without a notch, it hides at the top edge, leans out as the pointer comes near the middle, and opens once you're on it.
+display without a notch, it hides at the top edge, leans out as the pointer comes near the middle, and opens once you're on it. With several displays, it's on the one your pointer is on.
 
 - **Beside the notch:** what your coding agents are doing, most urgent first.
 - **Agents, wherever they run:** Claude Code, Codex, OpenCode, Gemini CLI, Cursor, Amp, Aider and others, in a terminal, Conductor, T3 Code, the

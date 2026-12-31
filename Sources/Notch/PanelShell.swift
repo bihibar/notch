@@ -118,8 +118,8 @@ final class PanelShell: NSView {
 
     private var isStill: Bool { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
 
-    /// Everything in its place, at once.
-    func place() {
+    /// Everything in its place, at once. On another screen, it comes out of the notch or the top edge there.
+    func place(isArriving: Bool = false) {
         guard bounds.width > 0 else { return }
         still {
             clip.frame = bounds
@@ -128,9 +128,18 @@ final class PanelShell: NSView {
             content.frame = NSRect(x: bounds.midX - PanelContent.readingWidth / 2, y: 0, width: PanelContent.readingWidth, height: bounds.height - model.notchSize.height)
             fit(open)
         }
+        magnet = Magnet()
         edges = Edges(isOpen ? open : closed)
-        play()
+        if isArriving, !isOpen, !isStill, model.wingWidth > 0 {
+            var start = closed
+            let half = model.notchSize.width / 2
+            if model.hasNotch { (start.left, start.right) = (bounds.midX - half, bounds.midX + half) } else { start.height = 0 }
+            edges = Edges(start)
+            edges.go(to: closed, over: 0.35, lean: 0)
+            for view in [left, right] { fade(view.layer, to: tucked > 0.5 ? 0 : 1, over: 0.3, from: 0) }
+        }
         placeWings()
+        play()
     }
 
     // MARK: Opening and closing
@@ -427,9 +436,9 @@ final class PanelShell: NSView {
         shade.add(animation, forKey: "colors")
     }
 
-    private func fade(_ layer: CALayer?, to value: Float, over duration: Double) {
+    private func fade(_ layer: CALayer?, to value: Float, over duration: Double, from start: Float? = nil) {
         guard let layer else { return }
-        let from = (layer.presentation() ?? layer).opacity
+        let from = start ?? (layer.presentation() ?? layer).opacity
         still { layer.opacity = value }
         let animation = CABasicAnimation(keyPath: "opacity")
         animation.fromValue = from

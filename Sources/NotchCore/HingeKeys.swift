@@ -26,6 +26,13 @@ public struct HingeKeys: Equatable, Sendable {
         key = nearest(angle)
     }
 
+    /// The key under a finger, from 0 at the left of the trackpad to 1 at its right. Like the hinge, it holds on to the key it's on.
+    public static func key(at place: Double, from old: Int? = nil) -> Int {
+        let exact = place * Double(count)
+        if let old, exact > Double(old) - 0.2, exact < Double(old) + 1.2 { return old }
+        return min(count - 1, max(0, Int(exact.rounded(.down))))
+    }
+
     /// Half steps above the lowest C.
     public static func note(ofKey key: Int) -> Int { key / 7 * 12 + [0, 2, 4, 5, 7, 9, 11][key % 7] }
 

@@ -11,6 +11,8 @@ final class FullScreenVideo {
     var onChange: (_ isShown: Bool) -> Void = { _ in }
     /// Stays so while the video is paused, until the user leaves its space.
     private(set) var isShown = false
+    /// The one the notch is on.
+    var screen: CGDirectDisplayID = 0 { didSet { if screen != oldValue { check() } } }
     private var observers: [NSObjectProtocol] = []
 
     func start() {
@@ -27,7 +29,7 @@ final class FullScreenVideo {
         let app = NSWorkspace.shared.frontmostApplication?.bundleIdentifier
         let isVideo = app.map { Self.players.contains($0) || $0 == playing() } ?? false
         // Asks for the space only when it can matter.
-        let new = (isVideo || isShown) && Self.isFullScreen()
+        let new = (isVideo || isShown) && isFullScreen()
         guard new != isShown else { return }
         isShown = new
         onChange(new)
@@ -39,12 +41,9 @@ final class FullScreenVideo {
         return (unsafeBitCast(connect, to: (@convention(c) () -> Int32).self), unsafeBitCast(copy, to: (@convention(c) (Int32) -> Unmanaged<CFArray>?).self))
     }()
 
-    /// Of the screen with the notch.
-    private static func isFullScreen() -> Bool {
-        guard let spaces, let displays = spaces.copy(spaces.connect())?.takeRetainedValue() as? [[String: Any]] else { return false }
-        let screen = NSScreen.screens.first { $0.safeAreaInsets.top > 0 } ?? NSScreen.screens.first
-        let number = screen?.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID ?? CGMainDisplayID()
-        let id = CGDisplayCreateUUIDFromDisplayID(number).map { CFUUIDCreateString(nil, $0.takeRetainedValue()) as String }
+    private func isFullScreen() -> Bool {
+        guard let spaces = Self.spaces, let displays = spaces.copy(spaces.connect())?.takeRetainedValue() as? [[String: Any]] else { return false }
+        let id = CGDisplayCreateUUIDFromDisplayID(screen).map { CFUUIDCreateString(nil, $0.takeRetainedValue()) as String }
         let display = displays.first { $0["Display Identifier"] as? String == id } ?? displays.first
         return (display?["Current Space"] as? [String: Any])?["type"] as? Int == 4
     }

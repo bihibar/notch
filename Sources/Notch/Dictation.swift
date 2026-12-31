@@ -437,8 +437,8 @@ private final class DictationSession: @unchecked Sendable {
     func finish(_ microphoneIsOff: @escaping () -> Void) async -> Result {
         // Someone who has stopped talking gets it read at once. Otherwise the last syllable is still on its way from the microphone.
         await on { [self] () -> Void in
-            let isReady: Bool = better?.isLoaded ?? false
-            if isReady, pace.isBehind, pace.length - pace.lastSpoken > 0.05 { read() }
+            let isReady: Bool = self.better?.isLoaded ?? false
+            if isReady, self.pace.isBehind, self.pace.length - self.pace.lastSpoken > 0.05 { self.read() }
         }
         try? await Task.sleep(for: .milliseconds(80))
         forget()

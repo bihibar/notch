@@ -30,17 +30,35 @@ enum CallHelper {
         return words?.count == recordings.count ? words : nil
     }
 
-    /// Started along with a dictation, and asked more than once while it goes on.
+    /// Started along with a dictation, sent its sound as it's spoken, and asked for the words at every pause.
+    /// It stays for a minute after the last one: its model takes a second and a half to load, which a few words don't last, and 200 MB while it's there.
     final class Dictation: @unchecked Sendable {
         private let process = Process(), input = Pipe(), output = Pipe()
         private let lock = NSLock()
+        /// Writing waits while the helper is busy, which the microphone's queue mustn't.
+        private let writing = DispatchQueue(label: "dictation helper", qos: .userInitiated)
         private var received = Data()
         private var ready = false
         /// In the order they were asked. Nil once nobody waits for it any more.
-        private var waiting: [CheckedContinuation<String?, Never>?] = []
+        private var waiting: [CheckedContinuation<[CallHearing.Word]?, Never>?] = []
         private var asked = 0, answered = 0
+        // Only on the main thread.
+        private var leaving: DispatchWorkItem?
+        private var until = Date.distantPast
+        @MainActor private static var last: Dictation?
 
-        init?() {
+        /// The one that read the dictation before, if it's still there, or a new one.
+        @MainActor static func start() -> Dictation? {
+            if let last, last.process.isRunning {
+                last.leaving?.cancel()
+                last.send(Data("{}".utf8))
+                return last
+            }
+            last = Dictation()
+            return last
+        }
+
+        private init?() {
             guard CallHelper.isReady, let program else { return nil }
             process.executableURL = URL(fileURLWithPath: program)
             process.arguments = ["dictate", models.path]
@@ -59,7 +77,7 @@ enum CallHelper {
         var isLoaded: Bool { lock.withLock { ready } }
 
         private func receive(_ data: Data) {
-            var done: [(CheckedContinuation<String?, Never>, String?)] = []
+            var done: [(CheckedContinuation<[CallHearing.Word]?, Never>, [CallHearing.Word]?)] = []
             lock.withLock {
                 received += data
                 while let end = received.firstIndex(of: 0x0A) {
@@ -68,36 +86,56 @@ enum CallHelper {
                     guard ready else { ready = true; continue }
                     answered += 1
                     guard !waiting.isEmpty, let next = waiting.removeFirst() else { continue }
-                    done.append((next, (try? JSONDecoder().decode([CallHearing.Word].self, from: line))?.map(\.text).joined(separator: " ")))
+                    done.append((next, try? JSONDecoder().decode([CallHearing.Word].self, from: line)))
                 }
             }
             done.forEach { $0.0.resume(returning: $0.1) }
         }
 
         private func giveUp() {
-            let all = lock.withLock { defer { waiting = [] }; return waiting }
+            let all = lock.withLock { defer { waiting = []; answered = asked }; return waiting }
             all.forEach { $0?.resume(returning: nil) }
         }
 
-        /// Nil if it takes too long.
-        func text(of recording: URL, terms: [String], language: String, timeout: Double) async -> String? {
-            struct Request: Encodable { var words: [String]; var language: String; var recording: String }
-            guard process.isRunning, let line = try? JSONEncoder().encode(Request(words: terms, language: language, recording: recording.path)) else { return nil }
+        private func send(_ line: Data) {
+            writing.async { [self] in
+                // Gone in the meantime.
+                if (try? input.fileHandleForWriting.write(contentsOf: line + [0x0A])) == nil { giveUp() }
+            }
+        }
+
+        /// More of what's being said, as 16-bit samples.
+        func add(_ sound: Data) { send(Data(#"{"sound":""#.utf8) + sound.base64EncodedData() + Data(#""}"#.utf8)) }
+
+        /// The words from that second on, with their times. Nil if it takes too long, and then it's not asked again.
+        func words(from start: Double, terms: [String], language: String, timeout: Double) async -> [CallHearing.Word]? {
+            struct Request: Encodable { var from: Double; var words: [String]; var language: String }
+            guard process.isRunning, let line = try? JSONEncoder().encode(Request(from: start, words: terms, language: language)) else { return nil }
             return await withCheckedContinuation { done in
                 let number = lock.withLock { waiting.append(done); asked += 1; return asked }
                 DispatchQueue.global().asyncAfter(deadline: .now() + timeout) { [weak self] in
                     guard let self else { return }
-                    let late: CheckedContinuation<String?, Never>? = self.lock.withLock {
+                    let late: CheckedContinuation<[CallHearing.Word]?, Never>? = self.lock.withLock {
                         let place = number - self.answered - 1
                         guard self.waiting.indices.contains(place) else { return nil }
                         defer { self.waiting[place] = nil }
                         return self.waiting[place]
                     }
-                    late?.resume(returning: nil)
+                    guard let late else { return }
+                    late.resume(returning: nil)
+                    self.stop()
                 }
-                // Gone in the meantime.
-                guard (try? input.fileHandleForWriting.write(contentsOf: line + [0x0A])) != nil else { giveUp(); return }
+                send(line)
             }
+        }
+
+        /// Done for now. Only one that has read a dictation is worth keeping: a tap on the key isn't.
+        @MainActor func rest(didRead: Bool) {
+            if didRead { until = Date().addingTimeInterval(60) }
+            leaving?.cancel()
+            let work = DispatchWorkItem { [weak self] in self?.stop() }
+            leaving = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + max(0, until.timeIntervalSinceNow), execute: work)
         }
 
         func stop() { if process.isRunning { process.terminate() } }

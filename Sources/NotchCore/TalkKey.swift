@@ -123,7 +123,7 @@ public enum DictatedText {
             // "Ah, I see" is meant. "Ah, no, Tuesday" isn't.
             else if sound.lowercased() == "ah", mark == ",", index + 1 < words.count, ["no", "sorry", "wait"].contains(plain(parts(words[index + 1]).word)) { count = 1 }
             // "It was, like, huge" and "You know, it works". Not "I like it" or "you know what I mean".
-            else if sound.lowercased() == "like", mark == ",", result.last?.hasSuffix(",") == true { count = 1 }
+            else if ["like", "ah"].contains(sound.lowercased()), mark == ",", result.last?.hasSuffix(",") == true { count = 1 }
             else if sound.lowercased() == "you", mark.isEmpty, isOpen, index + 1 < words.count, words[index + 1].lowercased() == "know," { count = 2 }
             guard count > 0 else {
                 result.append(begins ? capitalized(word) : word)
@@ -160,7 +160,7 @@ public enum DictatedText {
     static func corrected(_ words: [String]) -> [String] {
         // Each with whether what follows may also be a start made again, which an apology or a second thought needn't be.
         let turns: [([String], Bool)] = [(["no", "wait"], true), (["wait", "no"], true), (["actually", "make", "it"], false), (["i", "mean"], true), (["or", "rather"], true),
-                                         (["no"], true), (["sorry"], false), (["wait"], false), (["actually"], false)]
+                                         (["no"], true), (["sorry"], false), (["wait"], false), (["actually"], false), (["rather"], false)]
         let starts: Set = ["to", "at", "on", "in", "for", "with", "from", "by", "the", "a", "an", "my", "his", "her", "our", "their", "this", "that", "next", "last"]
         var result: [String] = [], index = 0, begins = false
         // The longest that's said here, "no, wait," with or without the comma inside.
@@ -205,6 +205,13 @@ public enum DictatedText {
                         }
                     }
                     if !isStop, let again = result[sentenceStart()...].suffix(5).lastIndex(where: { plain($0) == plain(new) }), turn.1, starts.contains(plain(new)) {
+                        result.removeSubrange(again...)
+                        index += turn.0.count
+                        continue
+                    }
+                    // "On the table. No, on the shelf." A few words that end the sentence, not "No, on second thought, leave it."
+                    if isStop, !isAsked, turn.1, starts.contains(plain(new)), let end = words[(index + turn.0.count)...].prefix(4).firstIndex(where: { !parts($0).mark.isEmpty }),
+                       parts(words[end]).mark == ".", let again = result[sentenceStart(at: true)...].suffix(5).lastIndex(where: { plain($0) == plain(new) }) {
                         result.removeSubrange(again...)
                         index += turn.0.count
                         continue
@@ -255,14 +262,17 @@ public enum DictatedText {
         for (index, word) in words.enumerated() {
             let mark = parts(word).mark, now = plain(parts(word).word), count = result.count
             guard skip == 0 else { skip -= 1; continue }
-            // Two to four words, a comma, and the same words again with more to come.
+            // Two to four words, a comma, and the same words again with more to come. Three and more also without the comma, which not every recognizer hears.
+            // Two only where they can't be someone's words reported: "he said, he said no" stays.
             if let length = (2...4).reversed().first(where: { length in
-                count >= length && index + length < words.count && result[count - 1].hasSuffix(",") && !result[count - 1].dropLast().contains(where: ".,!?;:".contains)
+                count >= length && index + length < words.count && (result[count - 1].hasSuffix(",") || length > 2 && parts(result[count - 1]).mark.isEmpty)
+                    && !result[count - 1].dropLast().contains(where: ".,!?;:".contains)
+                    && (length > 2 || articles.union(["to", "at", "on", "in", "for", "with", "from", "by", "of"]).contains(now) || people.contains(now) && helpers.contains(plain(parts(words[index + 1]).word)))
                     && (0..<length).allSatisfy { plain(parts(result[count - length + $0]).word) == plain(parts(words[index + $0]).word) }
                     && (0..<length - 1).allSatisfy { parts(result[count - length + $0]).mark.isEmpty && parts(words[index + $0]).mark.isEmpty }
                     && !parts(words[index + length - 1]).mark.contains(where: ".?!".contains)
             }) {
-                result[count - 1].removeLast()
+                if result[count - 1].hasSuffix(",") { result[count - 1].removeLast() }
                 skip = length - 1
             // Without a comma, punctuation in between means it was meant: the words before only match without any.
             } else if count >= 1, plain(result[count - 1]) == now, alone.contains(now) {

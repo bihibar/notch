@@ -160,7 +160,18 @@ final class AgentsAndDictationTests: XCTestCase {
         ("Call the bank and, scratch that, email them today.", "Email them today."),
         ("First point. New line. Second point.", "First point.\nSecond point."),
         ("Sounds good.", "Sounds good"),
+        // As recognizers wrote these when they were spoken to them.
+        ("Send it to Rowan. No, to Ana.", "Send it to Ana."),
+        ("Put it on the table. No, on the shelf.", "Put it on the shelf."),
+        ("Go to the store. I mean, to the market.", "Go to the market."),
+        ("Send it to send it to Ana today.", "Send it to Ana today."),
+        ("Um, I think, ah, we should go.", "I think, we should go."),
+        ("Book a table for four, rather five.", "Book a table for five."),
         // What only looks like one of those.
+        ("He said, he said no.", nil),
+        ("Put it on the table. No, on second thought, leave it there.", nil),
+        ("Is it on the table? No, on the shelf.", nil),
+        ("Ah, I see what you mean.", nil),
         ("No, I don't think so.", nil),
         ("I like it.", nil),
         ("Actually it works.", nil),

@@ -833,7 +833,13 @@ private struct MatchPiece: View {
             }
         }
         .lineLimit(1).accessibilityElement(children: .combine)
-        .scene(.plain) { Glow(Color(hue: 0.6, saturation: 0.8, brightness: 0.95).opacity(0.5), at: .leading, size: 190); Glow(Color(hue: 0.97, saturation: 0.7, brightness: 0.95).opacity(0.45), at: .trailing, size: 190) }
+        .scene(.plain) {
+            let blue = Color(hue: 0.6, saturation: 0.8, brightness: 0.95), red = Color(hue: 0.97, saturation: 0.7, brightness: 0.95)
+            // Reds aren't blue.
+            let isRedHome = match.home.label.lowercased().hasPrefix("red") || match.away.label.lowercased().hasPrefix("blue")
+            Glow((isRedHome ? red : blue).opacity(0.48), at: .leading, size: 190)
+            Glow((isRedHome ? blue : red).opacity(0.48), at: .trailing, size: 190)
+        }
     }
 
     private func side(_ team: Drawing.Point, isBehind: Bool) -> some View { Text(team.label).font(team.label.split(separator: " ").contains { $0.count > 9 } ? .system(size: 13, weight: .semibold) : Say.main).foregroundStyle(.white.opacity(isBehind ? 0.65 : 1)).lineLimit(2).minimumScaleFactor(0.7) }

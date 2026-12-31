@@ -442,9 +442,9 @@ private final class DictationSession: @unchecked Sendable {
         }
         try? await Task.sleep(for: .milliseconds(80))
         forget()
-        let (language, pace, knows) = await on { [self] in
+        let (language, pace, knows) = await on { [self] () -> (String, DictationPace, Bool) in
             stop()
-            return (language, pace, knows)
+            return (self.language, self.pace, self.knows)
         }
         microphoneIsOff()
         defer { better?.rest(didRead: true) }

@@ -1,5 +1,7 @@
 import AppKit
+import AVFoundation
 import Combine
+import ServiceManagement
 import NotchCore
 
 @MainActor @Observable
@@ -19,7 +21,7 @@ final class AppModel {
     private(set) var conductor = ConductorStore.Snapshot() { didSet { combine() } }
     var page = Page.home
     /// Keeps the hooks in Claude Code's settings. On unless the user turns it off.
-    private(set) var connectsClaude = UserDefaults.standard.object(forKey: "connectsClaude") as? Bool ?? true
+    private(set) var connectsClaude = AppModel.first.isNew ? false : UserDefaults.standard.object(forKey: "connectsClaude") as? Bool ?? true
     let assistant = AssistantModel()
     let calls = CallsModel()
     let media = MediaModel()
@@ -37,7 +39,7 @@ final class AppModel {
     /// Gives typing back to the app in use.
     @ObservationIgnored var releaseKeyboard: () -> Void = {}
 
-    enum Page { case home, conductor, settings, chat, call, calls }
+    enum Page { case home, welcome, conductor, settings, chat, call, calls }
 
     /// Size of the physical notch (or of the stand-in on displays without one).
     var notchSize = CGSize(width: 180, height: 32)
@@ -335,7 +337,7 @@ final class AppModel {
     }
 
     /// Something needs to stay on screen even when the pointer is elsewhere.
-    var isPinned: Bool { lingers || dictation.isPinned || assistant.isOpen || chat?.state == .sending || page == .chat && !reply.isEmpty || !ringing.isEmpty }
+    var isPinned: Bool { lingers || isGreeting || dictation.isPinned || assistant.isOpen || chat?.state == .sending || page == .chat && !reply.isEmpty || !ringing.isEmpty }
 
     /// The notch plus room for status on both sides when there is any.
     var collapsedSize: CGSize {
@@ -381,6 +383,7 @@ final class AppModel {
         dictation.onMicrophone = { [weak self] isOn in if isOn { self?.media.hold() } else { self?.media.release() } }
         dictation.onChange = { [weak self] in self?.updateBar() }
         dictation.onPinned = { [weak self] in DispatchQueue.main.async { self?.onPinned() } }
+        dictation.keeps = { [weak self] in self?.heard($0) ?? false }
         dictation.start()
         assistant.ai = ai
         // It would play along with it.
@@ -546,6 +549,7 @@ final class AppModel {
             visits += 1
             // What's being said is what one looks for during a call.
             if calls.isTranscribing { page = .call }
+            else if Welcome.opens(stage, isUrgent: !ringing.isEmpty || calls.hasNews) { openWelcome() }
             // The settings it's read from can be long, and opening doesn't wait for them.
             sessionQueue.async { [installer] in
                 let isInstalled = installer.isInstalled
@@ -577,6 +581,142 @@ final class AppModel {
         note = nil
         showsMore = false
         dictation.didClose()
+        // The last moment was seen, or missed. Either way it isn't shown twice.
+        if stage == .open, welcome.isFinished { closeWelcome() }
+    }
+
+    // MARK: First steps
+
+    /// Whoever has used Notch before never sees the first steps by themselves, and keeps the hooks they have. Decided once, before
+    /// anything of Notch's own is written.
+    private static let first: (stage: Welcome.Stage, isNew: Bool) = {
+        let defaults = UserDefaults.standard
+        if let stage = defaults.string(forKey: "welcome").flatMap(Welcome.Stage.init(rawValue:)) { return (stage, false) }
+        let saved = Bundle.main.bundleIdentifier.flatMap { defaults.persistentDomain(forName: $0) }.map { Array($0.keys) } ?? []
+        let isNew = Welcome.isNewcomer(hasFolder: FileManager.default.fileExists(atPath: NSHomeDirectory() + "/.notch"),
+                                       hasHooks: HookInstaller(executable: Bundle.main.executablePath ?? CommandLine.arguments[0]).isInstalled, saved: saved)
+        defaults.set((isNew ? Welcome.Stage.open : .done).rawValue, forKey: "welcome")
+        // A newcomer is asked before Claude Code's settings are changed.
+        if isNew { defaults.set(false, forKey: "connectsClaude") }
+        return (isNew ? .open : .done, isNew)
+    }()
+
+    private(set) var stage = AppModel.first.stage
+    /// The very first time, the panel comes out by itself: the app has no window and no icon in the Dock to show where it is.
+    @ObservationIgnored private(set) var greets = AppModel.first.isNew
+    private(set) var isGreeting = false
+    /// What can't be watched and has to be looked at: permissions, and what's on the disk.
+    private(set) var looked = AppModel.look()
+
+    private static func look() -> Welcome.Facts {
+        var facts = Welcome.Facts()
+        facts.canDictate = Dictation.isAvailable
+        facts.hasDictated = UserDefaults.standard.bool(forKey: "welcome.dictated")
+        return facts
+    }
+
+    /// The list as it stands.
+    var welcome: Welcome.Facts {
+        var facts = looked
+        facts.ai = ai.found
+        facts.followsAgents = isConnected
+        facts.hasProblem = connectError != nil
+        facts.isListening = dictation.phase == .listening || dictation.phase == .writing
+        return facts
+    }
+
+    func greet() {
+        guard greets else { return }
+        greets = false
+        // Already found.
+        guard !isExpanded else { return }
+        isGreeting = true
+        onPinned()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 20) { [weak self] in self?.stopGreeting() }
+    }
+
+    /// The pointer has found it, or the user went on with something else.
+    func stopGreeting() {
+        guard isGreeting else { return }
+        isGreeting = false
+        DispatchQueue.main.async { [self] in onPinned() }
+    }
+
+    /// Which lines there are is settled before it shows, so none arrives while it's being read.
+    func openWelcome() {
+        looked.hasClaudeCode = FileManager.default.fileExists(atPath: NSHomeDirectory() + "/.claude")
+        looked.heard = nil
+        lookAtPermissions()
+        page = .welcome
+    }
+
+    private func lookAtPermissions() {
+        var new = looked
+        new.usesApps = Permission.accessibility.isGranted
+        switch AVCaptureDevice.authorizationStatus(for: .audio) {
+        case .authorized: new.microphone = .allowed
+        case .notDetermined: new.microphone = .unasked
+        default: new.microphone = .denied
+        }
+        if new != looked { looked = new }
+    }
+
+    /// Once a second while the list is on screen, so a line is ticked the moment it's true, also when that was done in System Settings
+    /// or a terminal. What takes longer to find out is asked every third time, and only while it's still open.
+    func lookAtWelcome(_ tick: Int) async {
+        lookAtPermissions()
+        guard tick % 3 == 0 else { return }
+        if !looked.opensAtLogin {
+            let opens = await AtLogin.look()
+            if opens != looked.opensAtLogin { looked.opensAtLogin = opens }
+        }
+        if looked.hasClaudeCode, !isConnected {
+            let isInstalled: Bool = await withCheckedContinuation { (done: CheckedContinuation<Bool, Never>) in sessionQueue.async { [installer] in done.resume(returning: installer.isInstalled) } }
+            if isInstalled != isConnected { isConnected = isInstalled }
+        }
+        if case .connected = ai.found {} else { await ai.look(isNew: tick > 0) }
+    }
+
+    func press(_ line: Welcome.Line) {
+        switch line {
+        case .ai:
+            guard let ai = AI.allCases.first(where: { self.ai.states[$0] == .signedOut }) else { NSWorkspace.shared.open(AI.guide); return }
+            looked.asked.insert(.ai)
+            Task { await ai.signIn(in: assistant.directory) }
+        case .agents: setConnectsClaude(true)
+        case .dictation:
+            guard looked.microphone == .unasked else { Permission.open("Privacy_Microphone"); return }
+            Task {
+                _ = await SystemPrompt.allowing { await AVCaptureDevice.requestAccess(for: .audio) }
+                lookAtPermissions()
+            }
+        case .apps:
+            looked.asked.insert(.apps)
+            Permission.accessibility.openSettings()
+        case .login:
+            try? SMAppService.mainApp.register()
+            AtLogin.last = SMAppService.mainApp.status == .enabled
+            looked.opensAtLogin = AtLogin.last
+        }
+    }
+
+    /// Something was dictated. While the list waits for a try, the words are its answer and aren't typed anywhere.
+    private func heard(_ text: String) -> Bool {
+        let isTry = isExpanded && page == .welcome && !looked.hasDictated
+        if !looked.hasDictated {
+            looked.hasDictated = true
+            UserDefaults.standard.set(true, forKey: "welcome.dictated")
+        }
+        if isTry { looked.heard = text }
+        return isTry
+    }
+
+    /// Finished or put away. From here on it comes only from the settings, and goes back there.
+    func closeWelcome() {
+        let wasOpen = stage == .open
+        stage = .done
+        UserDefaults.standard.set(Welcome.Stage.done.rawValue, forKey: "welcome")
+        if page == .welcome { page = wasOpen ? .home : .settings }
     }
 
     func setConnectsClaude(_ connects: Bool) {

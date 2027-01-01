@@ -48,7 +48,9 @@ Written in Swift. The app itself has no dependencies; the part that writes down 
 2. Open Notch. macOS stops it the first time, because the app isn't notarized by Apple.
 3. Go to System Settings > Privacy & Security, scroll down, and press Open Anyway next to Notch.
 
-Hover over the notch to begin. To update, quit Notch in its settings and do the same with the new download. macOS then asks for its permissions again.
+The first time, Notch opens by itself with a short list: connect an AI, follow your coding agents, dictate, let it use other apps, and open at login. Each line has one button, asks for its permission only when you press it, and ticks itself once it's done. Skip any of it; Settings brings the list back.
+
+After that, hover over the notch. To update, quit Notch in its settings and do the same with the new download. macOS then asks for its permissions again.
 
 ### Build it yourself
 
@@ -66,7 +68,7 @@ Questions and call notes need Claude or ChatGPT. Notch works with the account yo
 there's no key to paste.
 
 1. Install [Claude Code](https://claude.com/claude-code) for Claude, or [Codex](https://developers.openai.com/codex/cli) for ChatGPT.
-2. Hover over the notch and press Settings. Under AI, press Sign in.
+2. Hover over the notch and press Sign in, in the first steps or in Settings under AI.
 3. Ask it something. With both connected, choose between them in the same place.
 
 You can also have your agent do it. In Claude Code or Codex, paste:
@@ -78,7 +80,7 @@ Timers, music and other simple requests work without either.
 ## Agents
 
 It also follows your Claude Code sessions, by adding hooks to `~/.claude/settings.json` (your previous file is kept as
-`settings.json.notch-backup`). Turn that off in Notch's settings. It needs Claude Code 2.1.335 or later.
+`settings.json.notch-backup`). That happens when you press Follow in the first steps, or turn on “Follow Claude Code” in Notch's settings, and not before. Turn it off in the same place. It needs Claude Code 2.1.335 or later.
 Sessions that were already open show up after you restart them.
 
 macOS asks for permission the first time you use the microphone, calendar, reminders or music. Using other apps needs

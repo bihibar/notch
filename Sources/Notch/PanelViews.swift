@@ -792,6 +792,7 @@ struct SettingsPage: View {
                 Spacer()
                 Button("Quit Notch") { NSApp.terminate(nil) }
             }
+            LinkButton("Show the first steps again") { model.openWelcome() }.padding(.leading, PanelSection.padding)
         }
     }
 
@@ -889,7 +890,7 @@ extension PageHeader where Actions == EmptyView {
 
 /// Asking takes long enough to feel, so the last answer is shown until the new one is in.
 @MainActor
-private enum AtLogin {
+enum AtLogin {
     static var last = true
 
     static func look() async -> Bool {

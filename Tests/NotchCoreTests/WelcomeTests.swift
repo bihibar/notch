@@ -81,13 +81,11 @@ final class WelcomeTests: XCTestCase {
     func testTheNextOneAndTheEnd() {
         var all = facts()
         XCTAssertEqual(all.next, .ai)
-        XCTAssertEqual(all.done, 0)
         // Done out of order: the first that's left is next, and no line goes away.
         (all.followsAgents, all.usesApps) = (true, true)
         XCTAssertEqual(all.next, .ai)
         all.ai = .connected("Claude")
         XCTAssertEqual(all.next, .dictation)
-        XCTAssertEqual(all.done, 3)
         XCTAssertEqual(all.lines.count, 5)
         XCTAssertFalse(all.isFinished)
         (all.hasDictated, all.opensAtLogin) = (true, true)

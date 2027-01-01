@@ -23,18 +23,13 @@ struct WelcomePage: View {
             ForEach(facts.lines, id: \.self) { line in
                 WelcomeRow(step: facts.step(line), isNext: facts.next == line) { model.press(line) }.help(Self.more(line))
             }
-            HStack {
-                Melting(facts.done, alignment: .leading, scale: 1) { Text("\(facts.done) of \(facts.lines.count)").monospacedDigit() }.font(.callout).foregroundStyle(.secondary)
-                    .accessibilityLabel("\(facts.done) of \(facts.lines.count) done")
-                Spacer()
-                // Still there once nothing is left to skip, so the page keeps its height.
-                LinkButton(isOpen ? "Skip the rest" : "Back to Settings") { model.closeWelcome() }.opacity(isOver ? 0 : 1).allowsHitTesting(!isOver).accessibilityHidden(isOver)
-                    .animation(Melt.pace, value: isOver)
+            // For the whole list, so as wide as it is, and apart from the last line's own button.
+            Button { model.closeWelcome() } label: {
+                Melting(isOver, scale: 1) { Text(isOver ? "Done" : isOpen ? "Skip" : "Back to Settings") }.frame(maxWidth: .infinity)
             }
-            .padding(.horizontal, PanelColumns.inset)
-            .padding(.top, 6)
-            // The last line of words is as far from the edge below as the first is from the one above.
-            .padding(.bottom, 5)
+                // As far from the edge below as from the ones beside it.
+                .padding([.horizontal, .bottom], PanelColumns.inset)
+                .padding(.top, 14)
         }
         // Only while it's on screen. A new visit begins again, since the last one ended when the panel closed.
         .task(id: visit) {

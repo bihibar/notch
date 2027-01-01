@@ -48,7 +48,6 @@ public enum Welcome {
 
         /// The one whose button stands out.
         public var next: Line? { lines.first { !step($0).isDone } }
-        public var done: Int { lines.filter { step($0).isDone }.count }
         public var isFinished: Bool { next == nil }
 
         public func step(_ line: Line) -> Step {

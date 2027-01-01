@@ -14,8 +14,6 @@ enum PanelColumns {
     static let text = inset + picture + gap
     /// As tall as a line of the front page.
     static let row: CGFloat = 44
-    /// Words in an answer, whether they are on a card or not.
-    static let answer: CGFloat = 16
     /// Buttons reach as far as the microphone's circle.
     static let button: CGFloat = 5
 }

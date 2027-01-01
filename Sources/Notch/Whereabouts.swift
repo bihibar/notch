@@ -254,9 +254,9 @@ struct MapSketch: Equatable {
     }
 }
 
-/// Apple's map as a still picture, along the top of a card. Its room is there from the start, so nothing moves when it arrives.
+/// Apple's map as a still picture. Its room is there from the start, so nothing moves when it arrives.
 struct MapPicture: View {
-    static let height: CGFloat = 146, margin: CGFloat = 6
+    static let height: CGFloat = 146
     let map: MapSketch
     @State private var picture: Picture?
 
@@ -265,25 +265,24 @@ struct MapPicture: View {
 
     var body: some View {
         GeometryReader { place in
-            let size = CGSize(width: max(1, place.size.width - Self.margin * 2), height: Self.height), shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
+            let size = CGSize(width: max(1, place.size.width), height: Self.height), shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
             ZStack(alignment: .topLeading) {
                 shape.fill(.white.opacity(0.05))
                 if let picture {
                     ZStack(alignment: .topLeading) {
-                        Image(nsImage: picture.image).resizable()
+                        Image(nsImage: picture.image).resizable().saturation(0.45)
                         if picture.line.count > 1 {
                             let line = Path { $0.addLines(picture.line) }
-                            line.stroke(.black.opacity(0.35), style: StrokeStyle(lineWidth: 8, lineCap: .round, lineJoin: .round))
-                            line.stroke(LinearGradient(colors: [Color(hue: 0.57, saturation: 0.75, brightness: 1), Color(hue: 0.52, saturation: 0.6, brightness: 1)], startPoint: .leading, endPoint: .trailing), style: StrokeStyle(lineWidth: 4.5, lineCap: .round, lineJoin: .round))
+                            line.stroke(.blue, style: StrokeStyle(lineWidth: 4, lineCap: .round, lineJoin: .round))
                         }
-                        if let here = picture.here { Circle().fill(.blue).stroke(.white, lineWidth: 3).frame(width: 14, height: 14).shadow(color: .black.opacity(0.4), radius: 3).position(here) }
+                        if let here = picture.here { Circle().fill(.blue).stroke(.white, lineWidth: 2.5).frame(width: 13, height: 13).position(here) }
                         ForEach(Array(picture.pins.enumerated().reversed()), id: \.offset) { index, spot in Pin(number: picture.pins.count > 1 ? index + 1 : nil).position(spot) }
                     }
                     .clipShape(shape).transition(.opacity)
                 }
                 shape.strokeBorder(.white.opacity(0.1), lineWidth: 1)
             }
-            .frame(width: size.width, height: size.height).padding(Self.margin)
+            .frame(width: size.width, height: size.height)
             .task(id: map.id) {
                 if picture == nil, let ready = Self.drawn.first(where: { $0.id == map.id }) { picture = ready.picture; return }
                 guard let made = await Self.draw(map, size) else { return }
@@ -291,6 +290,7 @@ struct MapPicture: View {
                 withAnimation(.easeOut(duration: 0.25)) { picture = made }
             }
         }
+        .frame(height: Self.height)
     }
 
     private static func draw(_ map: MapSketch, _ size: CGSize) async -> Picture? {
@@ -300,6 +300,14 @@ struct MapPicture: View {
         image.size = size
         let points = made.points.map { CGPoint(x: $0[0], y: $0[1]) }, first = map.pins.count
         return Picture(image: image, pins: Array(points[..<first]), here: map.here == nil ? nil : points[first], line: Array(points[(first + (map.here == nil ? 0 : 1))...]))
+    }
+}
+
+/// On the map. The list has the same numbers.
+private struct Pin: View {
+    var number: Int?
+    var body: some View {
+        Group { if let number { Text("\(number)").monospacedDigit() } else { Image(systemName: "mappin") } }.font(.system(size: 12, weight: .bold)).foregroundStyle(.black).frame(width: 24, height: 24).background(.white, in: Circle())
     }
 }
 

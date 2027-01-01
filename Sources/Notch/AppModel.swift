@@ -92,7 +92,13 @@ final class AppModel {
 
     /// Kept, and changed only when it's really different: the notch is on screen all day, and agents report something every second.
     private func updateBar() {
-        let active = activeSessions, new: BarItem?
+        let (active, until) = recentlyDone.shown(allSessions, now: Date()), new: BarItem?
+        fade?.cancel()
+        fade = until.map { until in
+            let work = DispatchWorkItem { [weak self] in self?.updateBar() }
+            DispatchQueue.main.asyncAfter(deadline: .now() + max(0, until.timeIntervalSinceNow) + 0.05, execute: work)
+            return work
+        }
         // The user is talking to it right now.
         if dictation.phase != .off { new = .dictation(dictation.phase) }
         // A call comes first even when an agent needs the user: the microphone is on, and that should never be hidden.
@@ -132,8 +138,9 @@ final class AppModel {
     /// The front page is unfolded. Closing the panel folds it again.
     var showsMore = false
 
-    /// Sessions worth showing beside the notch.
-    var activeSessions: [AgentSession] { allSessions.filter { $0.state != .idle } }
+    /// Beside the notch, something that's done goes away again after a moment. The list keeps it.
+    @ObservationIgnored private var recentlyDone = RecentlyDone()
+    @ObservationIgnored private var fade: DispatchWorkItem?
 
     /// Claude Code sessions, and Conductor's chats that they don't already cover.
     private(set) var allSessions: [AgentSession] = []

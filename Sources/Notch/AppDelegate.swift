@@ -99,6 +99,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         swipe?.start()
         // Pointing at the notch still opens it.
         video.playing = { [weak self] in self?.model.media.isPlaying == true ? self?.model.media.track?.app : nil }
+        video.isOnCall = { [weak self] in self?.model.calls.phase != CallsModel.Phase.none }
         video.onChange = { [weak self] isShown in
             guard let self else { return }
             shell.tuck(isShown ? 1 : self.tucked, over: 0.3)

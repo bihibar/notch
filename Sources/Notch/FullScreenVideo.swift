@@ -1,6 +1,9 @@
 import AppKit
+import IOKit.pwr_mgt
+import NotchCore
 
-/// Tells whether a video fills the screen: a full-screen space of the app that's playing, or of a video player. Other full-screen apps
+/// Tells whether a video fills the screen: a full-screen space of the app that's playing, of a video player, or of one that keeps the
+/// screen from going dark, which is what every video does, also in apps that don't tell macOS what they play. Other full-screen apps
 /// don't count; the notch is as useful there as anywhere.
 @MainActor
 final class FullScreenVideo {
@@ -8,12 +11,17 @@ final class FullScreenVideo {
 
     /// The app that's playing now, if any.
     var playing: () -> String? = { nil }
+    /// A call keeps the screen on as well, and there the notch shows that it's being written down.
+    var isOnCall: () -> Bool = { false }
     var onChange: (_ isShown: Bool) -> Void = { _ in }
     /// Stays so while the video is paused, until the user leaves its space.
     private(set) var isShown = false
     /// The one the notch is on.
     var screen: CGDirectDisplayID = 0 { didSet { if screen != oldValue { check() } } }
+    /// The app it was. Another full-screen app beside it starts afresh.
+    private var player: String?
     private var observers: [NSObjectProtocol] = []
+    private var timer: Timer?
 
     func start() {
         for name in [NSWorkspace.activeSpaceDidChangeNotification, NSWorkspace.didActivateApplicationNotification] {
@@ -26,13 +34,36 @@ final class FullScreenVideo {
 
     /// Also when something starts to play.
     func check() {
-        let app = NSWorkspace.shared.frontmostApplication?.bundleIdentifier
-        let isVideo = app.map { Self.players.contains($0) || $0 == playing() } ?? false
-        // Asks for the space only when it can matter.
-        let new = (isVideo || isShown) && isFullScreen()
+        let front = NSWorkspace.shared.frontmostApplication, app = front?.bundleIdentifier, isFull = isFullScreen()
+        let goesOn = isShown && app == player
+        let isVideo = isFull && !goesOn && (app.map { Self.players.contains($0) || $0 == playing() } ?? false
+            || !isOnCall() && !(app.map(CallApp.isOnlyForCalls) ?? false) && front.map { Self.keepsScreenOn($0.processIdentifier) } ?? false)
+        let new = isFull && (isVideo || goesOn)
+        player = new ? app : nil
+        // It may only begin once it's full screen, and nothing tells when. Anywhere else there's nothing to look for.
+        watch(isFull && !new)
         guard new != isShown else { return }
         isShown = new
         onChange(new)
+    }
+
+    private func watch(_ isOn: Bool) {
+        guard isOn != (timer != nil) else { return }
+        timer?.invalidate()
+        timer = nil
+        guard isOn else { return }
+        let new = Timer(timeInterval: 2, repeats: true) { [weak self] _ in MainActor.assumeIsolated { self?.check() } }
+        new.tolerance = 0.5
+        RunLoop.main.add(new, forMode: .common)
+        timer = new
+    }
+
+    private static func keepsScreenOn(_ app: pid_t) -> Bool {
+        var found: Unmanaged<CFDictionary>?
+        guard IOPMCopyAssertionsByProcess(&found) == kIOReturnSuccess, let all = found?.takeRetainedValue() as? [NSNumber: [[String: Any]]] else { return false }
+        return all[NSNumber(value: app)]?.contains {
+            ["PreventUserIdleDisplaySleep", "NoDisplaySleepAssertion"].contains($0["AssertType"] as? String ?? "") && $0["AssertLevel"] as? Int != 0
+        } ?? false
     }
 
     private static let spaces: (connect: @convention(c) () -> Int32, copy: @convention(c) (Int32) -> Unmanaged<CFArray>?)? = {

@@ -10,10 +10,7 @@ enum CallHelper {
     static let size = "231 MB"
 
     static var isReady: Bool { FileManager.default.fileExists(atPath: mark.path) && program != nil }
-    static var program: String? {
-        let path = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/NotchCalls").path
-        return FileManager.default.isExecutableFile(atPath: path) ? path : nil
-    }
+    static var program: String? { BundledPart.calls }
 
     static func prepare() async -> Bool {
         guard let program else { return false }

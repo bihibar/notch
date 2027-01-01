@@ -70,8 +70,7 @@ final class MediaModel {
     }
 
     func start() {
-        let library = Bundle.main.privateFrameworksURL?.appendingPathComponent("NotchMedia.dylib").path ?? ""
-        guard FileManager.default.fileExists(atPath: library) else { return }
+        guard let library = BundledPart.media else { return }
         helper = try? MediaHelper(library: library, onLine: { [weak self] line in
             MainActor.assumeIsolated { self?.read(line) }
         }, onExit: { [weak self] in

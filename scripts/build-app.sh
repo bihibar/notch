@@ -1,5 +1,5 @@
 #!/bin/bash
-# Builds build/Notch.app. With --install, also copies it to ~/Applications and opens it.
+# Builds build/Notch.app. With --install, also copies it to ~/Applications and opens it. With --dmg, makes build/Notch.dmg to give to others.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -23,6 +23,12 @@ cp "$(swift build -c release --package-path CallHelper --show-bin-path)/NotchCal
 strip "$app/Contents/Helpers/NotchCalls"
 mkdir -p "$app/Contents/Resources"
 cp Helper/Shortcuts/*.shortcut "$app/Contents/Resources/"
+# The licenses of what's inside go along with it.
+licenses="$app/Contents/Resources/Licenses"
+mkdir -p "$licenses/FluidAudio"
+cp LICENSE "$licenses/Notch.txt"
+cp -R CallHelper/.build/checkouts/FluidAudio/LICENSE CallHelper/.build/checkouts/FluidAudio/ThirdPartyLicenses "$licenses/FluidAudio/"
+chmod -R u+w "$licenses"
 cat > "$app/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -49,6 +55,8 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
 PLIST
 # With a developer certificate macOS remembers permissions across rebuilds. Without one it asks again each time.
 identity=$(security find-identity -v -p codesigning 2>/dev/null | awk '/Apple Development|Developer ID Application/ { print $2; exit }')
+# An Apple Development certificate has its owner's email address in it, and other Macs don't trust it anyway.
+if [ "${1:-}" = "--dmg" ]; then identity=; fi
 codesign --force --sign "${identity:--}" "$app/Contents/Frameworks/NotchMedia.dylib" "$app/Contents/Helpers/NotchCalls"
 codesign --force --sign "${identity:--}" "$app"
 
@@ -59,6 +67,13 @@ if [ "${1:-}" = "--install" ]; then
     cp -R "$app" ~/Applications/
     open ~/Applications/Notch.app
     echo "Installed. Hover over the notch."
+elif [ "${1:-}" = "--dmg" ]; then
+    folder=$(mktemp -d)
+    trap 'rm -rf "$folder"' EXIT
+    cp -R "$app" "$folder/"
+    ln -s /Applications "$folder/Applications"
+    hdiutil create -quiet -volname Notch -srcfolder "$folder" -fs HFS+ -format ULFO -ov build/Notch.dmg
+    echo "Made build/Notch.dmg"
 else
     echo "Built $app"
 fi

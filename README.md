@@ -44,8 +44,15 @@ Written in Swift. The app itself has no dependencies; the part that writes down 
 
 ## Install
 
-There's no download yet, so you build it yourself. That takes a few minutes and needs Xcode 26 or its command line tools
-(`xcode-select --install`).
+1. Download `Notch.dmg` from the [latest release](https://github.com/bihibar/notch/releases/latest), open it, and drag Notch onto Applications.
+2. Open Notch. macOS stops it the first time, because the app isn't notarized by Apple.
+3. Go to System Settings > Privacy & Security, scroll down, and press Open Anyway next to Notch.
+
+Hover over the notch to begin. To update, quit Notch in its settings and do the same with the new download. macOS then asks for its permissions again.
+
+### Build it yourself
+
+This takes a few minutes and needs Xcode 26 or its command line tools (`xcode-select --install`).
 
     git clone https://github.com/bihibar/notch.git
     cd notch
@@ -81,7 +88,7 @@ Privacy & Security. With an Apple Development certificate on the Mac, these last
 ### Remove it
 
 1. In Notch's settings, turn off “Follow Claude Code”, which takes its hooks out of `~/.claude/settings.json`. Then press Quit Notch.
-2. Delete `~/Applications/Notch.app`, and `~/.notch`, which holds your call notes, notes and memory.
+2. Delete Notch from your Applications folder (`~/Applications` if you built it), and `~/.notch`, which holds your call notes, notes and memory. The speech models are in `~/Library/Application Support/Notch`.
 
 ## How it works
 
@@ -156,6 +163,7 @@ The glass is Apple's, with less blur than the system's setting. That uses privat
 
     swift test              # the logic
     scripts/build-app.sh    # the app, in build/Notch.app
+    scripts/build-app.sh --dmg    # a download for others, in build/Notch.dmg
 
 GitHub Actions runs the tests and builds the app on a Mac for each push and pull request, and saves it with screenshots.
 

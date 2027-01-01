@@ -73,6 +73,10 @@ elif [ "${1:-}" = "--dmg" ]; then
     trap 'rm -rf "$folder"' EXIT
     cp -R "$app" "$folder/"
     ln -s /Applications "$folder/Applications"
+    # How its window looks in Finder. Helper/Disk says how the two are made.
+    mkdir "$folder/.background"
+    cp Helper/Disk/window.jpg "$folder/.background/"
+    cp Helper/Disk/layout "$folder/.DS_Store"
     hdiutil create -quiet -volname Notch -srcfolder "$folder" -fs HFS+ -format ULFO -ov build/Notch.dmg
     echo "Made build/Notch.dmg"
 else

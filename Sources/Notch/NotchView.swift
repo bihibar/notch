@@ -30,6 +30,7 @@ struct PanelContent: View {
                     DictationNotice(notice: notice, dictation: model.dictation)
                 } else {
                 Kept(visit: visit, isShown: page == .home) { HomeView(model: model, calls: calls) }
+                Kept(visit: visit, isShown: page == .welcome) { WelcomePage(model: model, isShown: page == .welcome) }
                 Kept(visit: visit, isShown: page == .conductor) { ConductorPage(model: model) }
                 Kept(visit: visit, isShown: page == .settings) { SettingsPage(model: model, calls: calls, isShown: page == .settings) }
                 if #available(macOS 26.0, *), page == .call, let live = calls.live as? LiveCall { CallPage(model: model, calls: calls, live: live) }

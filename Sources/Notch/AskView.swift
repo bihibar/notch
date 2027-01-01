@@ -77,7 +77,6 @@ struct AskView: View {
 private struct NoAI: View {
     let ai: AIConnection
     let assistant: AssistantModel
-    private static let guide = URL(string: "https://github.com/bihibar/notch#connect-an-ai")!
 
     var body: some View {
         VStack(spacing: 14) {
@@ -89,7 +88,7 @@ private struct NoAI: View {
             HStack(spacing: 8) {
                 Button("Have fun anyway") { assistant.play() }
                 Button("Connect") {
-                    NSWorkspace.shared.open(Self.guide)
+                    NSWorkspace.shared.open(AI.guide)
                     assistant.close()
                 }
                 .prominentGlassButton()

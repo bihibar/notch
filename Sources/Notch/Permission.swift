@@ -46,7 +46,11 @@ enum Permission: Equatable {
             case .location: break
             }
         }
-        let page = self == .accessibility ? "Privacy_Accessibility" : self == .screen ? "Privacy_ScreenCapture" : "Privacy_LocationServices"
+        Self.open(self == .accessibility ? "Privacy_Accessibility" : self == .screen ? "Privacy_ScreenCapture" : "Privacy_LocationServices")
+    }
+
+    /// A page of Privacy & Security.
+    static func open(_ page: String) {
         if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?\(page)") { NSWorkspace.shared.open(url) }
     }
 }

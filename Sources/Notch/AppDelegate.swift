@@ -128,8 +128,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private static func screen(under pointer: NSPoint) -> NSScreen? { NSScreen.screens.first { NSMouseInRect(pointer, $0.frame, false) } }
 
-    /// Without a notch there may be nothing to see. Comes out for a moment, to show where it is.
+    /// Without a notch there may be nothing to see. Comes out for a moment, to show where it is. The first time ever, it opens.
     private func greet() {
+        // A newcomer gets the whole panel instead, with the first steps.
+        if model.greets { DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in self?.model.greet() }; return }
         guard !model.hasNotch else { return }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in
             guard let self, !model.isExpanded else { return }
@@ -249,6 +251,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             },
             NSEvent.addGlobalMonitorForEvents(matching: .leftMouseDown) { [weak self] _ in
                 self?.model.stopLingering()
+                self?.model.stopGreeting()
                 // While it works in other apps, clicking there isn't a reason to stop.
                 if case .busy = assistant.phase { return }
                 // Nor is it one when nothing is open, or when it's the start of a screenshot.
@@ -418,6 +421,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             if !inside, model.isExpanded, isPinned == nil, hypot(pointer.x - start.x, pointer.y - start.y) < 30 { inside = true } else { leftBehind = nil }
         }
         let takesClicks = area.contains(pointer)
+        // Found. From here on it's the pointer that keeps it open.
+        if takesClicks, model.isExpanded { model.stopGreeting() }
         if panel.ignoresMouseEvents == takesClicks { panel.ignoresMouseEvents = !takesClicks }
         let expanded = !model.isAway && (inside || (isPinned ?? model.isPinned))
         guard expanded != model.isExpanded else { return }

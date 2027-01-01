@@ -36,6 +36,8 @@ final class Dictation {
     @ObservationIgnored var onMicrophone: (Bool) -> Void = { _ in }
     @ObservationIgnored var canStart: () -> Bool = { true }
     @ObservationIgnored var words: () -> [String] = { [] }
+    /// Someone else wants what was said. Then it isn't typed.
+    @ObservationIgnored var keeps: (String) -> Bool = { _ in false }
 
     @ObservationIgnored private var key = TalkKey()
     @ObservationIgnored private var monitors: [Any?] = []
@@ -228,6 +230,7 @@ final class Dictation {
             case .words(let heard, let language):
                 let text = learned.applied(to: heard)
                 (last, lastLanguage) = (text, language)
+                if keeps(text) { phase = .off; return }
                 if IsSecureEventInputEnabled() { phase = .off; show(Notice(text: text, reason: "I don't type into password fields", hasWords: true)); return }
                 let field = await TextInsertion.insert(text, language: language, into: await place.value)
                 guard current == run else { return }

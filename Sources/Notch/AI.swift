@@ -9,6 +9,8 @@ enum AI: String, CaseIterable {
     /// The program that's signed in.
     var program: String { self == .claude ? "claude" : "codex" }
     var programName: String { self == .claude ? "Claude Code" : "Codex" }
+    /// How to get one of them, for whoever has neither.
+    static let guide = URL(string: "https://github.com/bihibar/notch#connect-an-ai")!
     var download: URL { URL(string: self == .claude ? "https://claude.com/claude-code" : "https://developers.openai.com/codex/cli")! }
 
     static var chosen: AI {
@@ -58,6 +60,14 @@ final class AIConnection {
 
     /// Known for sure, so nothing flashes by while it's being looked up.
     var isMissing: Bool { states.count == AI.allCases.count && !states.values.contains(.connected) }
+
+    /// For the first steps: the one in use, or the one that's closest to it.
+    var found: Welcome.AI {
+        if states[chosen] == .connected { return .connected(chosen.name) }
+        if let ai = AI.allCases.first(where: { states[$0] == .connected }) { return .connected(ai.name) }
+        guard states.count == AI.allCases.count else { return .unknown }
+        return AI.allCases.first { states[$0] == .signedOut }.map { .signedOut($0.name) } ?? .missing
+    }
 
     func choose(_ ai: AI) {
         guard ai != chosen else { return }

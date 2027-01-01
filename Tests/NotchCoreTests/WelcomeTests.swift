@@ -24,11 +24,11 @@ final class WelcomeTests: XCTestCase {
     }
 
     func testLinesThatDontApplyArentThere() {
-        XCTAssertEqual(facts().lines, [.ai, .agents, .dictation, .apps, .login])
+        XCTAssertEqual(facts().lines, [.ai, .agents, .dictation, .ears, .apps, .login])
         // Before macOS 26.
         XCTAssertEqual(facts { $0.canDictate = false }.lines, [.ai, .agents, .apps, .login])
         // Without Claude Code there's nothing to set up: the others are followed as they are.
-        XCTAssertEqual(facts { $0.hasClaudeCode = false }.lines, [.ai, .dictation, .apps, .login])
+        XCTAssertEqual(facts { $0.hasClaudeCode = false }.lines, [.ai, .dictation, .ears, .apps, .login])
     }
 
     func testConnectingAnAI() {
@@ -61,11 +61,24 @@ final class WelcomeTests: XCTestCase {
         XCTAssertEqual(facts { $0.microphone = .denied }.step(.dictation).button, "Open Settings")
         var step = facts { $0.microphone = .allowed }.step(.dictation)
         XCTAssertEqual(step, Welcome.Step(title: "Type by talking", detail: "Now hold 🌐 and say something"))
+        // The first time, its model may still be on its way. Trying then would only fail.
+        step = facts { $0.microphone = .allowed; $0.isPreparing = true }.step(.dictation)
+        XCTAssertEqual([step.detail, "\(step.isWaiting)", "\(step.button == nil)"], ["Getting ready, just this once", "true", "true"])
+        XCTAssertEqual(facts { $0.isPreparing = true }.step(.dictation).button, "Allow")
         step = facts { $0.microphone = .allowed; $0.isListening = true }.step(.dictation)
         XCTAssertEqual([step.detail, "\(step.isWaiting)"], ["Listening", "true"])
         step = facts { $0.microphone = .allowed; $0.hasDictated = true; $0.heard = "Hello there" }.step(.dictation)
         XCTAssertEqual(step, Welcome.Step(title: "Type by talking", detail: "“Hello there”", isDone: true))
         XCTAssertEqual(facts { $0.hasDictated = true }.step(.dictation).detail, "Hold 🌐 in any app")
+    }
+
+    func testTheLargeDownloadSaysSoAndIsOnlyStartedByHand() {
+        XCTAssertEqual(facts().step(.ears), Welcome.Step(title: "Understand you better", detail: "For dictation and calls. 231 MB, once", button: "Download"))
+        let running = facts { $0.asked = [.ears]; $0.isFetching = true }.step(.ears)
+        XCTAssertTrue(running.isWaiting)
+        XCTAssertNil(running.button)
+        XCTAssertEqual(facts { $0.asked = [.ears] }.step(.ears).button, "Try again")
+        XCTAssertTrue(facts { $0.asked = [.ears]; $0.hearsBetter = true }.step(.ears).isDone)
     }
 
     func testPermissionsTickWhenGrantedNotWhenPressed() {
@@ -75,6 +88,7 @@ final class WelcomeTests: XCTestCase {
         XCTAssertFalse(asked.isDone)
         XCTAssertTrue(facts { $0.usesApps = true }.step(.apps).isDone)
         XCTAssertEqual(facts().step(.login).button, "Turn on")
+        XCTAssertEqual(facts { $0.asked = [.login] }.step(.login).button, "Open Settings")
         XCTAssertTrue(facts { $0.opensAtLogin = true }.step(.login).isDone)
     }
 
@@ -86,9 +100,11 @@ final class WelcomeTests: XCTestCase {
         XCTAssertEqual(all.next, .ai)
         all.ai = .connected("Claude")
         XCTAssertEqual(all.next, .dictation)
-        XCTAssertEqual(all.lines.count, 5)
+        XCTAssertEqual(all.lines.count, 6)
         XCTAssertFalse(all.isFinished)
         (all.hasDictated, all.opensAtLogin) = (true, true)
+        XCTAssertEqual(all.next, .ears)
+        all.hearsBetter = true
         XCTAssertTrue(all.isFinished)
         XCTAssertNil(all.next)
         // Nothing asks for a button once it's done, and every title stays what it was.
@@ -96,9 +112,10 @@ final class WelcomeTests: XCTestCase {
     }
 
     func testDetailsFitOneLine() {
-        var every = [facts(), facts { $0.ai = .missing; $0.hasProblem = true; $0.microphone = .denied; $0.asked = [.apps] },
+        var every = [facts(), facts { $0.ai = .missing; $0.hasProblem = true; $0.microphone = .denied; $0.asked = [.apps, .login] }, facts { $0.microphone = .allowed; $0.isPreparing = true; $0.isFetching = true },
                      facts { $0.ai = .signedOut("ChatGPT"); $0.microphone = .allowed }, facts { $0.ai = .signedOut("ChatGPT"); $0.asked = [.ai] }]
-        every.append(facts { $0.ai = .connected("ChatGPT"); $0.followsAgents = true; $0.hasDictated = true; $0.usesApps = true; $0.opensAtLogin = true })
+        every.append(facts { $0.ai = .connected("ChatGPT"); $0.followsAgents = true; $0.hasDictated = true; $0.usesApps = true; $0.opensAtLogin = true; $0.hearsBetter = true })
+        every.append(facts { $0.asked = [.ears] })
         for facts in every { for line in facts.lines { XCTAssertLessThanOrEqual(facts.step(line).detail.count, 40, facts.step(line).detail) } }
     }
 }

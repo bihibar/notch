@@ -48,7 +48,7 @@ Written in Swift. The app itself has no dependencies; the part that writes down 
 2. Open Notch. macOS stops it the first time, because the app isn't notarized by Apple.
 3. Go to System Settings > Privacy & Security, scroll down, and press Open Anyway next to Notch.
 
-The first time, Notch opens by itself with a short list: connect an AI, follow your coding agents, dictate, let it use other apps, and open at login. Each line has one button, asks for its permission only when you press it, and ticks itself once it's done. Skip any of it; Settings brings the list back.
+The first time, Notch opens by itself with a short list: connect an AI, follow your coding agents, dictate, download the better recognizer, let it use other apps, and open at login. Each line has one button, asks for its permission only when you press it, and ticks itself once it's done. Skip any of it; Settings brings the list back.
 
 After that, hover over the notch. To update, quit Notch in its settings and do the same with the new download. macOS then asks for its permissions again.
 
@@ -128,8 +128,8 @@ the call app says is talking, and transcribes both sides with Apple's recognizer
 page shows. The transcript is saved as soon as you hang up, and Claude writes the notes from it right away. Meanwhile the transcript is gone over once more:
 
 1. `CallHelper`, a program of its own, turns the sound into words ([Parakeet](https://huggingface.co/moondream/parakeet-redux)) and
-   tells voices apart (pyannote), both through [FluidAudio](https://github.com/FluidInference/FluidAudio), then quits. Settings
-   downloads the models, 231 MB. Without them, in Low Power Mode or on a hot Mac, Apple's recognizer does it.
+   tells voices apart (pyannote), both through [FluidAudio](https://github.com/FluidInference/FluidAudio), then quits. The models
+   aren't part of the app: “Understand you better”, in the first steps or in Settings, downloads them once, 231 MB. Without them, in Low Power Mode or on a hot Mac, Apple's recognizer does it.
 2. The recording is deleted once it's written down. What the microphone heard of the other side is dropped, and voices get the names
    the call app showed.
 3. Misheard names are compared with the people on the call, your projects and the packages they use.

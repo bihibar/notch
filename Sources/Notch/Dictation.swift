@@ -61,6 +61,10 @@ final class Dictation {
     /// macOS does something with the key as well, such as showing emoji.
     static var isKeyShared: Bool { CFPreferencesCopyAppValue("AppleFnUsageType" as CFString, "com.apple.HIToolbox" as CFString) as? Int != 0 }
 
+    /// Apple's model is on this Mac. Until then the first words would come to nothing.
+    static var isReady: Bool { if #available(macOS 26.0, *) { return SpeechStream.isReady } else { return false } }
+    static func prepare() { if #available(macOS 26.0, *) { Task { _ = await SpeechStream.readyLocale() } } }
+
     func start() {
         watch()
         // The first question to the spell checker takes ten times as long as any after it.
@@ -226,7 +230,7 @@ final class Dictation {
             guard current == run else { return }
             switch text {
             case .nothing: phase = .off
-            case .unclear: fail("I didn't catch that. Try again a little closer.")
+            case .unclear: fail(Self.isReady ? "I didn't catch that. Try again a little closer." : "Dictation is still getting ready. Try again in a minute.")
             case .words(let heard, let language):
                 let text = learned.applied(to: heard)
                 (last, lastLanguage) = (text, language)
@@ -235,7 +239,7 @@ final class Dictation {
                 let field = await TextInsertion.insert(text, language: language, into: await place.value)
                 guard current == run else { return }
                 phase = .off
-                guard let field else { show(Notice(text: text, reason: "No text field was selected", hasWords: true)); return }
+                guard let field else { show(Notice(text: text, reason: AXIsProcessTrusted() ? "No text field was selected" : "To type it for you, I need Accessibility", hasWords: true)); return }
                 // In half a minute, or at the next dictation, whichever comes first.
                 typed = (text, field)
                 DispatchQueue.main.asyncAfter(deadline: .now() + 30) { [weak self] in if self?.typed?.text == text { self?.learn() } }
@@ -271,7 +275,15 @@ final class Dictation {
         let current = run
         // Whoever points at it can take longer.
         DispatchQueue.main.asyncAfter(deadline: .now() + (new.hasWords ? 12 : 4)) { [weak self] in
-            if let self, current == run, notice == new { isPinned = false }
+            guard let self, current == run, notice == new else { return }
+            isPinned = false
+            // Read by now. Whoever is still pointing at the panel gets back what was there before.
+            guard !new.hasWords else { return }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
+                guard let self, current == run, notice == new, isShowing else { return }
+                isShowing = false
+                notice = nil
+            }
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + 900) { [weak self] in
             if let self, current == run, notice == new, !isShowing { notice = nil }

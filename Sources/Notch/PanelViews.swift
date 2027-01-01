@@ -770,7 +770,7 @@ struct SettingsPage: View {
                     row("Keep calls on this Mac", "Notes are rougher without your AI.", $calls.staysHere)
                     if !calls.isPrepared {
                         Divider()
-                        action("Tell voices apart", "Also hears names better. \(CallHelper.size).") {
+                        action("Understand you better", "For dictation and calls. \(CallHelper.size), once.") {
                             if calls.isPreparing { ProgressView().controlSize(.small).accessibilityLabel("Downloading") } else { Button("Download") { calls.prepare() } }
                         }
                     }

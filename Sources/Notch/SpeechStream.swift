@@ -105,10 +105,22 @@ final class SpeechStream: @unchecked Sendable {
     /// The language to listen in, once its model is on this Mac. Otherwise starts Apple's download and gives nil for now.
     static func readyLocale() async -> Locale? {
         if let known = known.withLock({ $0 }) { return known }
-        let locale = await findLocale()
+        // One for everyone who asks, and nobody who stops waiting stops the download.
+        let search = search.withLock { running in
+            if let running { return running }
+            let new = Task { await findLocale() }
+            running = new
+            return new
+        }
+        let locale = await search.value
         known.withLock { $0 = locale }
+        // Didn't work, so the next one tries again.
+        if locale == nil { self.search.withLock { if $0 == search { $0 = nil } } }
         return locale
     }
+
+    static var isReady: Bool { known.withLock { $0 != nil } }
+    private static let search = OSAllocatedUnfairLock<Task<Locale?, Never>?>(initialState: nil)
 
     /// Asking the system takes a moment, which a call that has begun doesn't have.
     private static let known = OSAllocatedUnfairLock<Locale?>(initialState: nil)

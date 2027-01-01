@@ -53,6 +53,7 @@ struct WelcomePage: View {
         case .ai: return "Notch uses the account you already have, through Claude Code or Codex. There's no key to paste."
         case .agents: return "Adds Notch's hooks to ~/.claude/settings.json and keeps your file as settings.json.notch-backup. Settings takes them out again. Other agents are followed without it."
         case .dictation: return "What you say is turned into text on this Mac and typed where the cursor is."
+        case .ears: return "Notch hears you with what comes with macOS. This adds a better recognizer, which gets names and accents right more often and tells voices on a call apart. It runs on this Mac, and goes on downloading if you close this."
         case .apps: return "Accessibility lets Notch type what you dictate, and press buttons when you ask it to do something in an app."
         case .login: return "Notch has no window and no icon in the Dock, so this is how it comes back after a restart."
         }

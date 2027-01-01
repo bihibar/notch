@@ -636,10 +636,20 @@ final class AppModel {
         guard !isExpanded else { return }
         isGreeting = true
         onPinned()
-        DispatchQueue.main.asyncAfter(deadline: .now() + 20) { [weak self] in self?.stopGreeting() }
+        endGreeting(after: 20)
     }
 
-    /// The pointer has found it, or the user went on with something else.
+    /// Not in the middle of a try, and not before its words have been read.
+    private func endGreeting(after seconds: Double) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + seconds) { [weak self] in
+            guard let self, isGreeting else { return }
+            let isTrying = dictation.phase != .off || dictation.isPinned
+            if isTrying || Date() < lastTry + 8 { endGreeting(after: 1) } else { stopGreeting() }
+        }
+    }
+    @ObservationIgnored private var lastTry = Date.distantPast
+
+    /// The pointer has found it, or it has been there long enough. Clicks elsewhere don't count: the first one closes the download's window.
     func stopGreeting() {
         guard isGreeting else { return }
         isGreeting = false
@@ -662,6 +672,8 @@ final class AppModel {
         case .notDetermined: new.microphone = .unasked
         default: new.microphone = .denied
         }
+        new.isPreparing = new.canDictate && !Dictation.isReady
+        (new.hearsBetter, new.isFetching) = (calls.isPrepared, calls.isPreparing)
         if new != looked { looked = new }
     }
 
@@ -670,6 +682,7 @@ final class AppModel {
     func lookAtWelcome(_ tick: Int) async {
         lookAtPermissions()
         guard tick % 3 == 0 else { return }
+        if looked.isPreparing { Dictation.prepare() }
         if !looked.opensAtLogin {
             let opens = await AtLogin.look()
             if opens != looked.opensAtLogin { looked.opensAtLogin = opens }
@@ -694,13 +707,19 @@ final class AppModel {
                 _ = await SystemPrompt.allowing { await AVCaptureDevice.requestAccess(for: .audio) }
                 lookAtPermissions()
             }
+        case .ears:
+            looked.asked.insert(.ears)
+            calls.prepare()
+            lookAtPermissions()
         case .apps:
             looked.asked.insert(.apps)
             Permission.accessibility.openSettings()
         case .login:
+            guard !looked.asked.contains(.login) else { SMAppService.openSystemSettingsLoginItems(); return }
             try? SMAppService.mainApp.register()
             AtLogin.last = SMAppService.mainApp.status == .enabled
             looked.opensAtLogin = AtLogin.last
+            if !AtLogin.last { looked.asked.insert(.login) }
         }
     }
 
@@ -711,7 +730,7 @@ final class AppModel {
             looked.hasDictated = true
             UserDefaults.standard.set(true, forKey: "welcome.dictated")
         }
-        if isTry { looked.heard = text }
+        if isTry { (looked.heard, lastTry) = (text, Date()) }
         return isTry
     }
 

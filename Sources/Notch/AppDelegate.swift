@@ -251,7 +251,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             },
             NSEvent.addGlobalMonitorForEvents(matching: .leftMouseDown) { [weak self] _ in
                 self?.model.stopLingering()
-                self?.model.stopGreeting()
                 // While it works in other apps, clicking there isn't a reason to stop.
                 if case .busy = assistant.phase { return }
                 // Nor is it one when nothing is open, or when it's the start of a screenshot.

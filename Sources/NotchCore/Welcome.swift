@@ -3,7 +3,7 @@ import Foundation
 /// The first steps with Notch: a short list of what it does once something is connected or allowed. A line is ticked when that's really
 /// so, wherever it was done, and never because its button was pressed.
 public enum Welcome {
-    public enum Line: String, CaseIterable, Sendable { case ai, agents, dictation, apps, login }
+    public enum Line: String, CaseIterable, Sendable { case ai, agents, dictation, ears, apps, login }
     /// `open` until the list is finished or put away. After that it comes only when it's asked for.
     public enum Stage: String, Sendable { case open, done }
     public enum Access: Sendable { case unasked, denied, allowed }
@@ -31,10 +31,15 @@ public enum Welcome {
         /// macOS 26 and later.
         public var canDictate = false
         public var microphone = Access.unasked
+        /// Apple's model for it isn't on this Mac yet.
+        public var isPreparing = false
         public var isListening = false
         public var hasDictated = false
         /// What the try heard, while it's still news.
         public var heard: String?
+        /// The better recognizer, which is too large to come with the app.
+        public var hearsBetter = false
+        public var isFetching = false
         public var usesApps = false
         public var opensAtLogin = false
         /// Pressed, and now it's the user's turn somewhere else.
@@ -43,7 +48,7 @@ public enum Welcome {
         public init() {}
 
         public var lines: [Line] {
-            Line.allCases.filter { $0 == .agents ? hasClaudeCode : $0 == .dictation ? canDictate : true }
+            Line.allCases.filter { $0 == .agents ? hasClaudeCode : $0 == .dictation || $0 == .ears ? canDictate : true }
         }
 
         /// The one whose button stands out.
@@ -73,8 +78,15 @@ public enum Welcome {
                 switch microphone {
                 case .unasked: return Step(title: title, detail: "Hold 🌐 in any app. Needs the microphone", button: "Allow")
                 case .denied: return Step(title: title, detail: "The microphone is off for Notch", button: "Open Settings")
+                case .allowed where isPreparing && !isListening: return Step(title: title, detail: "Getting ready, just this once", isWaiting: true)
                 case .allowed: return isListening ? Step(title: title, detail: "Listening", isWaiting: true) : Step(title: title, detail: "Now hold 🌐 and say something")
                 }
+            case .ears:
+                let title = "Understand you better"
+                if hearsBetter { return Step(title: title, detail: "For dictation and calls", isDone: true) }
+                if isFetching { return Step(title: title, detail: "Downloading 231 MB", isWaiting: true) }
+                if asked.contains(.ears) { return Step(title: title, detail: "The download didn't finish", button: "Try again") }
+                return Step(title: title, detail: "For dictation and calls. 231 MB, once", button: "Download")
             case .apps:
                 let title = "Let it use other apps"
                 if usesApps { return Step(title: title, detail: "It can type and click for you", isDone: true) }
@@ -82,7 +94,10 @@ public enum Welcome {
                 return Step(title: title, detail: "To type and click. Needs Accessibility", button: "Allow")
             case .login:
                 let title = "Open at login"
-                return opensAtLogin ? Step(title: title, detail: "It's here after a restart", isDone: true) : Step(title: title, detail: "So it's here after a restart", button: "Turn on")
+                if opensAtLogin { return Step(title: title, detail: "It's here after a restart", isDone: true) }
+                // macOS said no, which happens when it was turned off there before.
+                if asked.contains(.login) { return Step(title: title, detail: "Turn it on under Login Items", button: "Open Settings") }
+                return Step(title: title, detail: "So it's here after a restart", button: "Turn on")
             }
         }
     }

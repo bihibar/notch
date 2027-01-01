@@ -44,8 +44,6 @@ Written in Swift. The app itself has no dependencies; the part that writes down 
 
 ## Install
 
-The first download isn't out yet. Until then, [build it yourself](#build-it-yourself). Once it is:
-
 1. Download `Notch.dmg` from the [latest release](https://github.com/bihibar/notch/releases/latest), open it, and drag Notch onto Applications.
 2. Open Notch. macOS stops it the first time, because the app isn't notarized by Apple.
 3. Go to System Settings > Privacy & Security, scroll down, and press Open Anyway next to Notch.

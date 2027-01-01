@@ -22,7 +22,7 @@ swift build -c release --package-path CallHelper -Xswiftc -Osize
 cp "$(swift build -c release --package-path CallHelper --show-bin-path)/NotchCalls" "$app/Contents/Helpers/NotchCalls"
 strip "$app/Contents/Helpers/NotchCalls"
 mkdir -p "$app/Contents/Resources"
-cp Helper/Shortcuts/*.shortcut "$app/Contents/Resources/"
+cp Helper/Icon/Notch.icns Helper/Shortcuts/*.shortcut "$app/Contents/Resources/"
 # The licenses of what's inside go along with it.
 licenses="$app/Contents/Resources/Licenses"
 mkdir -p "$licenses/FluidAudio"
@@ -37,6 +37,7 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
     <key>CFBundleIdentifier</key><string>com.bihibar.notch</string>
     <key>CFBundleName</key><string>Notch</string>
     <key>CFBundleExecutable</key><string>Notch</string>
+    <key>CFBundleIconFile</key><string>Notch</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleShortVersionString</key><string>0.1</string>
     <key>CFBundleVersion</key><string>1</string>

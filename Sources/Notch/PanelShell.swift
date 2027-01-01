@@ -152,6 +152,7 @@ final class PanelShell: NSView {
         tucks += 1
         appear()
         let wasGone = stage.isHidden, current = closings
+        isFresh = wasGone
         if model.hasNotch {
             still { glass.isHidden = false; fit(open) }
             edges.go(to: open, over: Self.opening, lean: lean)
@@ -173,8 +174,12 @@ final class PanelShell: NSView {
                 content.layoutSubtreeIfNeeded()
             }
             reveal(true, over: 0.17)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in if let self, current == closings { isFresh = false } }
         }
     }
+
+    /// Only just coming out, so nobody has seen the page it had before.
+    private var isFresh = false
 
     func close(lean: Double, then done: @escaping () -> Void) {
         guard isOpen else { return }
@@ -222,7 +227,7 @@ final class PanelShell: NSView {
     /// One page turns into the other while the panel changes its size. Gone at once, the last one would leave the panel empty for a blink.
     func pageChanged() {
         if isOpen, shade.colors as? [CGColor] != colors(isSolid: false) { shade(isSolid: false, over: 0.2) }
-        guard isOpen, !isStill, let layer = content.layer else { return }
+        guard isOpen, !isFresh, !isStill, let layer = content.layer else { return }
         let fade = CATransition()
         fade.type = .fade
         fade.duration = 0.24

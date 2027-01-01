@@ -384,6 +384,7 @@ final class AppModel {
         dictation.onChange = { [weak self] in self?.updateBar() }
         dictation.onPinned = { [weak self] in DispatchQueue.main.async { self?.onPinned() } }
         dictation.keeps = { [weak self] in self?.heard($0) ?? false }
+        if stage == .open { openWelcome() }
         dictation.start()
         assistant.ai = ai
         // It would play along with it.
@@ -550,6 +551,7 @@ final class AppModel {
             // What's being said is what one looks for during a call.
             if calls.isTranscribing { page = .call }
             else if Welcome.opens(stage, isUrgent: !ringing.isEmpty || calls.hasNews) { openWelcome() }
+            else if page == .welcome { page = .home }
             // The settings it's read from can be long, and opening doesn't wait for them.
             sessionQueue.async { [installer] in
                 let isInstalled = installer.isInstalled
@@ -572,7 +574,7 @@ final class AppModel {
 
     @ObservationIgnored private var isClosed = true
 
-    /// Out of sight, so the next time begins at the front page.
+    /// Out of sight, so the next time begins at the front page, or at the first steps while there are any.
     func didClose() {
         guard !isExpanded else { return }
         isClosed = true
@@ -583,6 +585,8 @@ final class AppModel {
         dictation.didClose()
         // The last moment was seen, or missed. Either way it isn't shown twice.
         if stage == .open, welcome.isFinished { closeWelcome() }
+        // There before it opens, or the front page would be seen giving way to it.
+        if stage == .open { openWelcome() }
     }
 
     // MARK: First steps

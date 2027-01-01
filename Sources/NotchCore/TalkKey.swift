@@ -429,7 +429,7 @@ public enum DictatedText {
 
 /// Follows a dictation while it's spoken: when a pause makes it worth reading what there is so far, and which sentences are finished and needn't be read again.
 public struct DictationPace: Sendable {
-    private var loudness = SpeechLevel()
+    private var loudness = SpeechLevel(), toneless = 1.0
     /// In seconds of sound: all of it, how much of it was speech, and when that was last.
     public private(set) var length = 0.0, spoken = 0.0, lastSpoken = 0.0
     /// How far the last reading goes.
@@ -445,9 +445,11 @@ public struct DictationPace: Sendable {
     public var isBehind: Bool { read < lastSpoken }
 
     /// More sound, `power` being the root mean square of its samples. True at a pause that could be the end.
-    public mutating func add(power: Float, seconds: Double) -> Bool {
+    public mutating func add(power: Float, seconds: Double, isVoiced: Bool = true) -> Bool {
         length += seconds
-        guard loudness.add(power: power, seconds: seconds) == 0 else {
+        toneless = isVoiced ? 0 : toneless + seconds
+        // Noise alone isn't talking, however loud.
+        guard loudness.add(power: power, seconds: seconds) == 0 || toneless > 0.35 else {
             if spoken > 0, length - seconds - lastSpoken >= 0.5 { breaths.append(lastSpoken...(length - seconds)) }
             spoken += seconds
             lastSpoken = length

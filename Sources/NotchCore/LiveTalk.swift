@@ -2,6 +2,9 @@ import Foundation
 
 /// Decisions for talking back and forth, kept apart from the audio so they can be tested.
 public enum LiveTalk {
+    /// How long without a new word means the user is done, even if it isn't quiet. Longer than any pause.
+    public static let patience = 2.2
+
     /// How long a pause means the user is done. Short for something that's clearly complete, longer mid-thought.
     public static func pause(after text: String) -> Double {
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)

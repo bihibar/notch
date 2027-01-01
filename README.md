@@ -153,6 +153,7 @@ The glass is Apple's, with less blur than the system's setting. That uses privat
 - There's no wake word. Listening starts only with the shortcut or the microphone button.
 - Only sessions running on this Mac appear, not cloud ones.
 - Conductor has no way for other apps to press Create on a new task; Notch opens the right place.
+- With Bluetooth headphones, Notch listens through the Mac's own microphone, so that they go on playing at full quality. With the lid closed it uses theirs.
 - Without headphones, the microphone also hears the replies. Notch filters them out by their words, which can miss.
 - Voices are told apart by how loud they are. A television as loud as you is heard too, and the AI is asked to ignore what isn't meant for it.
 - Tried on a MacBook Air with M4. The sizes of other notches are only simulated, so reports from other Macs are welcome.

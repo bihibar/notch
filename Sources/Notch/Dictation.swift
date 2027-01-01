@@ -212,7 +212,7 @@ final class Dictation {
     private func forget(_ current: Int) {
         DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [weak self] in
             guard let self, current == run, let session else { return }
-            if session.quiet > 60 { finish() } else { forget(current) }
+            if session.quiet > 30 { finish() } else { forget(current) }
         }
     }
 
@@ -321,16 +321,14 @@ final class Dictation {
 private final class DictationSession: @unchecked Sendable {
     enum Result { case nothing, unclear, words(String, language: String) }
 
-    private let engine = AVAudioEngine()
+    private var microphone: Microphone?
     private let queue = DispatchQueue(label: "dictation", qos: .userInitiated)
     private let voice: CallVoice, words: [String]
-    private let format = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 16000, channels: 1, interleaved: false)!
     private let better: CallHelper.Dictation?
     // Only on the queue.
-    private var pace = DictationPace()
+    private var pace = DictationPace(), voicing = Voicing()
     /// What the better recognizer makes of everything up to the last pause.
     private var guess: Task<String?, Never>?
-    private var converter: Converter
     private var add: ((AVAudioPCMBuffer) -> Void)?, end: (() -> Void)?
     private var early: [AVAudioPCMBuffer] = []
     private var isOver = false
@@ -338,13 +336,11 @@ private final class DictationSession: @unchecked Sendable {
 
     private var quick: Task<String?, Never>?
     private var language = "en"
-    private var observer: NSObjectProtocol?
 
     @MainActor
     init(voice: CallVoice, words: [String]) {
         self.voice = voice
         self.words = words
-        converter = Converter(to: format)
         let info = ProcessInfo.processInfo
         // Apple's recognizer does it alone while the Mac has nothing to spare.
         better = info.isLowPowerModeEnabled || info.thermalState.rawValue >= ProcessInfo.ThermalState.serious.rawValue ? nil : CallHelper.Dictation.start()
@@ -353,32 +349,12 @@ private final class DictationSession: @unchecked Sendable {
     /// Seconds since anything was said.
     var quiet: Double { queue.sync { Date().timeIntervalSince(lastSound) } }
 
-    /// Starting the microphone takes a moment, which the main thread hasn't.
+    @MainActor
     func start(failed: @escaping @MainActor () -> Void) {
-        queue.async { [self] in
-            do { try startMicrophone() } catch { Task { @MainActor in failed() } }
-        }
-        observer = NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine, queue: nil) { [weak self] _ in
-            self?.queue.async { self?.resume() }
-        }
+        let new = Microphone(onFailure: failed) { [weak self] in self?.hear($0) }
+        new.start()
+        microphone = new
         recognize()
-    }
-
-    /// On the queue.
-    private func startMicrophone() throws {
-        let microphone = engine.inputNode, format = microphone.outputFormat(forBus: 0)
-        guard format.channelCount > 0, format.sampleRate > 0 else { throw Listener.Failure.unavailable }
-        microphone.installTap(onBus: 0, bufferSize: 1024, format: format) { [weak self] buffer, _ in self?.hear(buffer) }
-        engine.prepare()
-        try engine.start()
-    }
-
-    /// On the queue: headphones were connected or removed. The new microphone may take seconds to be there.
-    private func resume(tries: Int = 8) {
-        guard !isOver else { return }
-        engine.inputNode.removeTap(onBus: 0)
-        guard (try? startMicrophone()) == nil, tries > 0 else { return }
-        queue.asyncAfter(deadline: .now() + 1) { [weak self] in self?.resume(tries: tries - 1) }
     }
 
     private func on<T: Sendable>(_ work: @escaping @Sendable () -> T) async -> T {
@@ -387,14 +363,15 @@ private final class DictationSession: @unchecked Sendable {
 
     func hear(_ buffer: AVAudioPCMBuffer) {
         queue.async { [self] in
-            guard !isOver, let sound = converter.convert(buffer) else { return }
-            let count = Int(sound.frameLength), values = UnsafeBufferPointer(start: sound.floatChannelData![0], count: count)
+            guard !isOver else { return }
+            let sound = buffer, count = Int(sound.frameLength), values = UnsafeBufferPointer(start: sound.floatChannelData![0], count: count)
             if knows { better?.add(values.map { Int16(max(-1, min(1, $0)) * 32767) }.withUnsafeBytes { Data($0) }) }
             let power = (values.reduce(0) { $0 + $1 * $1 } / Float(max(1, count))).squareRoot()
             // A pause could be the end. Having it read by then is what makes it feel instant.
-            if pace.add(power: power, seconds: Double(count) / 16000), better?.isLoaded == true { read() }
+            let isVoiced = voicing.add(values)
+            if pace.add(power: power, seconds: Double(count) / 16000, isVoiced: isVoiced), better?.isLoaded == true { read() }
             voice.add(sound, isUser: true)
-            if Listener.level(sound) > 0.35 { lastSound = Date() }
+            if isVoiced, Listener.level(sound) > 0.35 { lastSound = Date() }
             if let add { add(sound) } else { early.append(sound) }
         }
     }
@@ -434,18 +411,10 @@ private final class DictationSession: @unchecked Sendable {
 
     /// On the queue.
     private func stop() {
-        engine.inputNode.removeTap(onBus: 0)
-        engine.stop()
         isOver = true
         end?()
         (add, end) = (nil, nil)
         DispatchQueue.main.async { [voice] in voice.show(.quiet) }
-    }
-
-    @MainActor
-    private func forget() {
-        if let observer { NotificationCenter.default.removeObserver(observer) }
-        observer = nil
     }
 
     @MainActor
@@ -456,7 +425,7 @@ private final class DictationSession: @unchecked Sendable {
             if isReady, self.pace.isBehind, self.pace.length - self.pace.lastSpoken > 0.05 { self.read() }
         }
         try? await Task.sleep(for: .milliseconds(80))
-        forget()
+        microphone?.stop()
         let (language, pace, knows) = await on { [self] () -> (String, DictationPace, Bool) in
             stop()
             return (self.language, self.pace, self.knows)
@@ -508,7 +477,7 @@ private final class DictationSession: @unchecked Sendable {
 
     @MainActor
     func cancel() {
-        forget()
+        microphone?.stop()
         queue.async { self.stop() }
         quick?.cancel()
         better?.rest(didRead: false)

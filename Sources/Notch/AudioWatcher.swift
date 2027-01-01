@@ -98,9 +98,11 @@ enum Audio {
         .init(mSelector: selector, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
     }
 
-    static func processes() -> [AudioObjectID] {
+    static func processes() -> [AudioObjectID] { list(kAudioHardwarePropertyProcessObjectList) }
+
+    static func list(_ selector: AudioObjectPropertySelector) -> [AudioObjectID] {
         let system = AudioObjectID(kAudioObjectSystemObject)
-        var address = address(kAudioHardwarePropertyProcessObjectList), size: UInt32 = 0
+        var address = address(selector), size: UInt32 = 0
         guard AudioObjectGetPropertyDataSize(system, &address, 0, nil, &size) == noErr, size > 0 else { return [] }
         var ids = [AudioObjectID](repeating: 0, count: Int(size) / MemoryLayout<AudioObjectID>.stride)
         guard AudioObjectGetPropertyData(system, &address, 0, nil, &size, &ids) == noErr else { return [] }

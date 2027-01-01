@@ -262,7 +262,12 @@ final class AssistantModel {
             live.onLevel = { [weak self] in self?.voiceLevel.value = $0 }
             live.onText = { [weak self] in self?.heard($0) }
             live.onUtterance = { [weak self] in self?.said($0) }
-            do { try live.start(locale: locale) } catch { endCall(); problem = error.localizedDescription; return }
+            live.onFailure = { [weak self] in
+                guard let self else { return }
+                endCall()
+                problem = Listener.Failure.unavailable.errorDescription
+            }
+            live.start(locale: locale)
             self.live = live
             phase = .listening
         }

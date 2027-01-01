@@ -23,8 +23,7 @@ final class Listener {
     /// Names worth recognizing, such as repositories.
     var words: [String] = []
 
-    // Made on first use, so the audio system isn't loaded for people who type or never ask.
-    private lazy var engine = AVAudioEngine()
+    private var microphone: Microphone?
     private var request: SFSpeechAudioBufferRecognitionRequest?
     private var task: SFSpeechRecognitionTask?
     /// Ends the macOS 26 recognizer.
@@ -72,9 +71,6 @@ final class Listener {
         stop()
         run += 1
         let current = run
-        let microphone = engine.inputNode
-        let format = microphone.outputFormat(forBus: 0)
-        guard format.channelCount > 0, format.sampleRate > 0 else { throw Failure.unavailable }
         heard = false
         text = ""
         quiet = 1
@@ -99,17 +95,14 @@ final class Listener {
             feed = try startOlderRecognizer(run: current)
         }
 
-        microphone.installTap(onBus: 0, bufferSize: 1024, format: format) { [weak self] buffer, _ in
+        let microphone = Microphone(onFailure: { [weak self] in self?.finish(run: current) }) { [weak self] buffer in
             feed(buffer)
             let level = Self.level(buffer)
             DispatchQueue.main.async { self?.received(level: level, run: current) }
         }
+        microphone.start()
+        self.microphone = microphone
         isRunning = true
-        engine.prepare()
-        do { try engine.start() } catch {
-            stop()
-            throw Failure.unavailable
-        }
         wait(8)
     }
 
@@ -140,8 +133,8 @@ final class Listener {
         silence = nil
         guard isRunning || request != nil || endStream != nil else { return }
         isRunning = false
-        engine.stop()
-        engine.inputNode.removeTap(onBus: 0)
+        microphone?.stop()
+        microphone = nil
         request?.endAudio()
         request = nil
         task?.cancel()

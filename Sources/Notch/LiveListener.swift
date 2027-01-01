@@ -1,5 +1,6 @@
 import AVFoundation
 import NotchCore
+import os
 
 /// Listens for as long as the conversation lasts, and hands over each thing the user says as soon as they pause.
 @available(macOS 26.0, *)
@@ -15,24 +16,44 @@ final class LiveListener {
     private final class Feed: @unchecked Sendable {
         private let lock = NSLock()
         private var stream: SpeechStream?
-        private var voice: NearVoice
+        private var voice = NearVoice(), voicing = Voicing()
+        private var device = ""
         /// The last moment before the user's voice was recognized, for the start of their first word.
         private var recent: [AVAudioPCMBuffer] = []
+        /// The last second or so of everything, for when it turns out that only that was the user.
+        private var latest: [AVAudioPCMBuffer] = []
 
-        init(_ voice: NearVoice) {
-            self.voice = voice
-            self.voice.begin()
+        /// How loud the user is at each microphone stays known from one conversation to the next. At another one it's different.
+        private static let key = "voices"
+
+        func use(_ new: String) {
+            lock.withLock {
+                keep()
+                (device, recent, latest, voicing) = (new, [], [], Voicing())
+                voice = NearVoice(usual: (UserDefaults.standard.dictionary(forKey: Self.key) as? [String: Double])?[new])
+            }
         }
-
-        var known: NearVoice { lock.withLock { voice } }
+        func rest() { lock.withLock { keep() } }
+        private func keep() {
+            guard !device.isEmpty, let own = voice.own else { return }
+            var all = UserDefaults.standard.dictionary(forKey: Self.key) as? [String: Double] ?? [:]
+            all[device] = own.rounded()
+            UserDefaults.standard.set(all, forKey: Self.key)
+        }
 
         /// Only what the user says goes on to the recognizer. While nobody does, it has nothing to do.
         func add(_ buffer: AVAudioPCMBuffer) -> NearVoice.Sound {
             lock.withLock {
                 let length = Int(buffer.frameLength), seconds = Double(length) / buffer.format.sampleRate
                 var sum: Float = 0
-                if let samples = buffer.floatChannelData?[0] { for i in 0..<length { sum += samples[i] * samples[i] } }
-                let sound = voice.add(power: (sum / Float(max(1, length))).squareRoot(), seconds: seconds)
+                var isVoiced = false
+                if let samples = buffer.floatChannelData?[0] {
+                    for i in 0..<length { sum += samples[i] * samples[i] }
+                    isVoiced = voicing.add(UnsafeBufferPointer(start: samples, count: length))
+                }
+                let sound = voice.add(power: (sum / Float(max(1, length))).squareRoot(), seconds: seconds, isVoiced: isVoiced)
+                latest.append(buffer)
+                if latest.count > Int(NearVoice.notice / max(0.001, seconds)) { latest.removeFirst() }
                 if sound == .nothing {
                     recent.append(buffer)
                     if recent.count > max(1, Int(0.35 / max(0.001, seconds))) { recent.removeFirst() }
@@ -44,15 +65,19 @@ final class LiveListener {
                 return sound
             }
         }
-        func swap(_ new: SpeechStream?) -> SpeechStream? { lock.withLock { defer { stream = new }; return stream } }
+        func swap(_ new: SpeechStream?, repeating: Bool = false) -> SpeechStream? {
+            lock.withLock {
+                if repeating { latest.forEach { new?.add($0) } }
+                defer { stream = new }
+                return stream
+            }
+        }
     }
 
-    private let engine = AVAudioEngine()
-    /// How loud the user is stays known from one conversation to the next.
-    private static var voice = NearVoice()
-    private let feed = Feed(LiveListener.voice)
+    var onFailure: () -> Void = {}
+    private var microphone: Microphone?
+    private let feed = Feed()
     private var locale: Locale?
-    private var observer: NSObjectProtocol?
     private var timer: Timer?
     private var run = 0
 
@@ -61,35 +86,28 @@ final class LiveListener {
     /// Pieces whose last words haven't arrived.
     private var unfinished = 0
     private var lastSound = Date.distantPast
+    /// When the words last changed, and whether what came after them was sent on its way.
+    private var lastWord = Date.distantPast, isFlushed = false
     private var soundSinceSwap = 0.0
 
     private var text: String { (settled + " " + changing).split(whereSeparator: \.isWhitespace).joined(separator: " ") }
 
-    func start(locale: Locale) throws {
+    func start(locale: Locale) {
         stop()
         self.locale = locale
         run += 1
         reset()
         next()
-        try startEngine()
-        // Headphones connected or removed.
-        observer = NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated {
-                guard let self, self.locale != nil else { return }
-                self.restart()
-            }
-        }
+        // A headset can take a moment until it's really there.
+        let new = Microphone(onDevice: { [feed] in feed.use($0) }, onFailure: { [weak self] in
+            guard let self, self.locale != nil else { return }
+            onFailure()
+        }) { [weak self] in self?.hear($0) }
+        new.start()
+        microphone = new
         let timer = Timer(timeInterval: 0.05, repeats: true) { [weak self] _ in MainActor.assumeIsolated { self?.check() } }
         RunLoop.main.add(timer, forMode: .common)
         self.timer = timer
-    }
-
-    /// They can take a moment until they're really there.
-    private func restart(tries: Int = 8) {
-        guard locale != nil else { return }
-        engine.inputNode.removeTap(onBus: 0)
-        guard (try? startEngine()) == nil, tries > 0 else { return }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) { [weak self] in self?.restart(tries: tries - 1) }
     }
 
     func stop() {
@@ -97,12 +115,10 @@ final class LiveListener {
         locale = nil
         timer?.invalidate()
         timer = nil
-        if let observer { NotificationCenter.default.removeObserver(observer) }
-        observer = nil
         feed.swap(nil)?.cancel()
-        engine.inputNode.removeTap(onBus: 0)
-        engine.stop()
-        Self.voice = feed.known
+        microphone?.stop()
+        microphone = nil
+        feed.rest()
     }
 
     /// Forgets what was heard so far, such as the reply coming out of the speakers.
@@ -113,12 +129,11 @@ final class LiveListener {
         next()
     }
 
-    private func startEngine() throws {
-        let microphone = engine.inputNode, format = microphone.outputFormat(forBus: 0)
-        guard format.channelCount > 0, format.sampleRate > 0 else { throw Listener.Failure.unavailable }
-        microphone.installTap(onBus: 0, bufferSize: 1024, format: format) { [weak self] buffer, _ in self?.hear(buffer) }
-        engine.prepare()
-        do { try engine.start() } catch { throw Listener.Failure.unavailable }
+    /// Only the last moment was the user.
+    private func startOver() {
+        run += 1
+        reset()
+        next(repeating: true)
     }
 
     nonisolated func hear(_ buffer: AVAudioPCMBuffer) {
@@ -134,28 +149,43 @@ final class LiveListener {
     }
 
     /// A new stream takes over with the next buffer, so nothing said in between is lost.
-    private func next() {
+    private func next(repeating: Bool = false) {
         guard let locale else { return }
         let stream = SpeechStream(locale: locale, words: words), current = run
         soundSinceSwap = 0
-        feed.swap(stream)?.finish()
+        if let old = feed.swap(stream, repeating: repeating) {
+            old.finish()
+            // Its last words take a tenth of a second. Now and then they never come, and the user would be left waiting.
+            Task {
+                try? await Task.sleep(for: .seconds(1.5))
+                old.cancel()
+            }
+        }
         unfinished += 1
         Task { [weak self] in
+            var open = ""
             do {
                 for try await piece in stream.pieces {
                     guard let self, current == run else { return }
+                    let before = LiveTalk.words(text)
+                    open = piece.isFinal ? "" : piece.text
                     if piece.isFinal { settled += " " + piece.text; changing = "" } else { changing = piece.text }
+                    // A full stop added to what was there isn't a new word.
+                    if LiveTalk.words(text) != before { (lastWord, isFlushed) = (Date(), false) }
                     onText(text)
                 }
             } catch {}
             guard let self, current == run else { return }
             unfinished -= 1
+            // Cut off: what it had counts.
+            if !open.isEmpty { settled += " " + open; if changing == open { changing = "" } }
         }
     }
 
     private func received(_ sound: NearVoice.Sound, level: Double, length: Double) {
         guard locale != nil else { return }
-        if sound == .speaking {
+        if sound == .nearer { startOver() }
+        if sound == .speaking || sound == .nearer {
             lastSound = Date()
             soundSinceSwap += length
         }
@@ -166,7 +196,10 @@ final class LiveListener {
         let pause = Date().timeIntervalSince(lastSound)
         // At the first short pause, have the recognizer settle its last words. That takes about a tenth of a second.
         if pause > 0.25, soundSinceSwap > 0.12 { next() }
-        guard unfinished <= 1, changing.isEmpty, !text.isEmpty, pause >= LiveTalk.pause(after: text) else { return }
+        // Something goes on sounding, but no more words come of it: a television, or people further away. The user is done.
+        let isDone = !text.isEmpty && Date().timeIntervalSince(lastWord) > LiveTalk.patience
+        if isDone, !isFlushed, !changing.isEmpty { isFlushed = true; next() }
+        guard unfinished <= 1, changing.isEmpty, !text.isEmpty, isDone || pause >= LiveTalk.pause(after: text) else { return }
         let said = text
         settled = ""
         onUtterance(said)

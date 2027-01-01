@@ -11,11 +11,10 @@ final class CallRecorder {
     let theirs: URL
     private let app: String
     private let folder: URL
-    private let engine = AVAudioEngine()
+    private var microphone: Microphone?
     private let myTrack: CallTrack
     private let theirTrack: CallTrack
     private var tap: SystemAudioTap?
-    private var observer: NSObjectProtocol?
     private var deviceListener: AudioObjectPropertyListenerBlock?
     private var processListener: AudioObjectPropertyListenerBlock?
     private var tapped: Set<AudioObjectID> = []
@@ -37,11 +36,10 @@ final class CallRecorder {
 
     func start() throws {
         try startTap()
-        try startMicrophone()
-        // Headphones going in or out change the devices underneath both.
-        observer = NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.devicesChanged() }
-        }
+        // It finds its own way when headphones come and go.
+        let microphone = Microphone(every: 0.16) { [myTrack] in myTrack.add($0) }
+        microphone.start()
+        self.microphone = microphone
         let listener: AudioObjectPropertyListenerBlock = { [weak self] _, _ in MainActor.assumeIsolated { self?.devicesChanged() } }
         deviceListener = listener
         var address = Audio.address(kAudioHardwarePropertyDefaultOutputDevice)
@@ -64,8 +62,6 @@ final class CallRecorder {
     /// Stops listening. The files are complete afterwards.
     func finish() async {
         restart?.cancel()
-        if let observer { NotificationCenter.default.removeObserver(observer) }
-        observer = nil
         if let deviceListener {
             var address = Audio.address(kAudioHardwarePropertyDefaultOutputDevice)
             AudioObjectRemovePropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &address, .main, deviceListener)
@@ -76,22 +72,14 @@ final class CallRecorder {
             AudioObjectRemovePropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &address, .main, processListener)
         }
         processListener = nil
-        engine.inputNode.removeTap(onBus: 0)
-        engine.stop()
+        microphone?.stop()
+        microphone = nil
         tap = nil
         await myTrack.close()
         await theirTrack.close()
     }
 
     func discard() { try? FileManager.default.removeItem(at: folder) }
-
-    private func startMicrophone() throws {
-        let format = engine.inputNode.outputFormat(forBus: 0)
-        guard format.channelCount > 0, format.sampleRate > 0 else { throw Listener.Failure.unavailable }
-        engine.inputNode.installTap(onBus: 0, bufferSize: 8192, format: format) { [myTrack] buffer, _ in myTrack.add(buffer) }
-        engine.prepare()
-        try engine.start()
-    }
 
     private func startTap() throws {
         let processes = processes
@@ -105,16 +93,13 @@ final class CallRecorder {
         restart?.cancel()
         restart = Task {
             try? await Task.sleep(for: .seconds(0.7))
-            // Headphones can take a few seconds until they're really there, and one side of the call would be missing from then on.
-            var hasTap = false, hasMicrophone = false
-            while !Task.isCancelled, !(hasTap && hasMicrophone) {
-                if !hasTap { tap = nil; hasTap = (try? startTap()) != nil }
-                if !hasMicrophone {
-                    engine.inputNode.removeTap(onBus: 0)
-                    engine.stop()
-                    hasMicrophone = (try? startMicrophone()) != nil
-                }
-                if !(hasTap && hasMicrophone) { try? await Task.sleep(for: .seconds(1)) }
+            // The other side would be missing from then on, so it keeps trying, less and less often.
+            var wait = 1.0
+            while !Task.isCancelled {
+                tap = nil
+                if (try? startTap()) != nil { return }
+                try? await Task.sleep(for: .seconds(wait))
+                wait = min(wait * 1.5, 8)
             }
         }
     }
@@ -197,15 +182,13 @@ final class SystemAudioTap {
             try check(AudioHardwareCreateProcessTap(description, &tap))
             guard var layout = Audio.value(tap, kAudioTapPropertyFormat, AudioStreamBasicDescription()),
                   let format = AVAudioFormat(streamDescription: &layout) else { throw Listener.Failure.unavailable }
-            let output = Audio.value(AudioObjectID(kAudioObjectSystemObject), kAudioHardwarePropertyDefaultOutputDevice, AudioObjectID(0)) ?? 0
-            let outputID = Audio.text(output, kAudioDevicePropertyDeviceUID)
+            // Only the tap. With the headphones in here as well, as is often done, Notch would be using them too, and on a call that's
+            // what makes them go silent when their format changes.
             let settings: [String: Any] = [
                 kAudioAggregateDeviceNameKey: "Notch call",
                 kAudioAggregateDeviceUIDKey: UUID().uuidString,
-                kAudioAggregateDeviceMainSubDeviceKey: outputID,
                 kAudioAggregateDeviceIsPrivateKey: true,
                 kAudioAggregateDeviceTapAutoStartKey: true,
-                kAudioAggregateDeviceSubDeviceListKey: [[kAudioSubDeviceUIDKey: outputID]],
                 kAudioAggregateDeviceTapListKey: [[kAudioSubTapUIDKey: description.uuid.uuidString, kAudioSubTapDriftCompensationKey: true]],
             ]
             try check(AudioHardwareCreateAggregateDevice(settings as CFDictionary, &device))
